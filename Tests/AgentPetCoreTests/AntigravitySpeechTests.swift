@@ -173,4 +173,30 @@ final class AntigravitySpeechTests: XCTestCase {
             w.retain(sessionIDs: [])
         }
     }
+
+    func testWALModeDatabaseDeliversCommittedPublicSpeechWithoutTouchingNativeFiles() throws {
+        try withDB { path, host, db in
+            sql(db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0")
+            let at = Date()
+            let boundary = AntigravityVisibleMessage.Boundary(session: session(at.addingTimeInterval(-5)), enabledAt: at)!
+            let messages = Messages()
+            let watcher = AntigravitySpeechWatcher(database: host) { _, m in messages.append(m) }
+            defer { watcher.retain(sessionIDs: []) }
+            watcher.watch(path: path, boundary: boundary)
+            XCTAssertEqual(messages.ready.wait(timeout: .now() + 0.15), .timedOut)
+
+            let main = URL(fileURLWithPath: path)
+            let baseMain = try Data(contentsOf: main)
+            insert(db, at: Date(), body: "桌面端 WAL 公开语音")
+            XCTAssertEqual(try Data(contentsOf: main), baseMain, "response resides only in WAL")
+            let files = ["", "-wal", "-shm"].map { URL(fileURLWithPath: path + $0) }
+            let before = try files.map { try Data(contentsOf: $0) }
+            let snapshot = try XCTUnwrap(AntigravityPublicResponse.read(path: path, boundary: boundary))
+            XCTAssertEqual(snapshot.step?.text, "桌面端 WAL 公开语音")
+            XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+            XCTAssertEqual(messages.ready.wait(timeout: .now() + 2), .success)
+            XCTAssertEqual(messages.all.last?.text, "桌面端 WAL 公开语音")
+            XCTAssertFalse(messages.all.last?.text.contains("PRIVATE") ?? true)
+        }
+    }
 }

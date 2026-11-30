@@ -38,6 +38,8 @@ struct SettingsDemoPanel: View {
         .onChange(of: pet.showIdleMessage) { _ in refresh(now: Date()) }
         .onChange(of: bubble.hiddenKinds) { _ in refresh(now: Date()) }
         .onChange(of: bubble.readResultRetention) { _ in refresh(now: Date()) }
+        .onChange(of: bubble.unreadAutoClearEnabled) { _ in refresh(now: Date()) }
+        .onChange(of: bubble.unreadAutoClearDuration) { _ in refresh(now: Date()) }
         .onChange(of: idle.lines) { _ in refresh(now: Date()) }
         .onDisappear { model.stopInteraction() }
     }

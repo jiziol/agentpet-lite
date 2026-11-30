@@ -20,7 +20,7 @@ public struct AntigravityHookPayload: Decodable, Equatable {
         public let filename: String?
         private enum Key: String, CodingKey {
             case commandLine = "CommandLine", command, cmd, absolutePath = "AbsolutePath"
-            case targetFile = "TargetFile", filePath = "file_path", path, directoryPath = "DirectoryPath"
+            case targetFile = "TargetFile", filePath = "file_path", path, nativePath = "Path", directoryPath = "DirectoryPath"
         }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Key.self)
@@ -32,7 +32,7 @@ public struct AntigravityHookPayload: Decodable, Equatable {
             executable = candidate.flatMap { name in
                 name.count <= 80 && name.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) } ? name : nil
             }
-            let path = value([.absolutePath, .targetFile, .filePath, .path, .directoryPath])
+            let path = value([.absolutePath, .targetFile, .filePath, .path, .nativePath, .directoryPath])
             filename = path.map { String(($0 as NSString).lastPathComponent.prefix(80)) }
         }
     }
@@ -55,15 +55,12 @@ public struct AntigravityHookPayload: Decodable, Equatable {
         if terminationReason != nil || fullyIdle != nil {
             if Self.cancelReasons.contains(reason ?? "") {
                 state = .done; activity = "任务已停止"
+            } else if Self.failureReasons.contains(reason ?? "") {
+                state = .done; activity = "任务结束，发生错误"
             } else if fullyIdle == false {
                 state = .working; activity = "后台任务仍在运行"
             } else {
-                state = .done
-                switch reason {
-                case "error", "max_steps_exceeded": activity = "任务结束，发生错误"
-                case "cancelled", "canceled", "interrupted", "user_cancel": activity = "任务已停止"
-                default: activity = "本轮已完成"
-                }
+                state = .done; activity = "本轮已完成"
             }
         } else if let toolCall {
             state = .working; activity = Self.activity(toolCall)
@@ -77,18 +74,25 @@ public struct AntigravityHookPayload: Decodable, Equatable {
             project: workspacePaths?.first(where: { !$0.isEmpty }), message: activity,
             model: (model?.displayName ?? modelName).map { String($0.prefix(80)) },
             transcriptPath: transcriptPath, timestamp: now)
+        event.antigravityDesktop = AntigravityMetadata.isDesktopTranscript(
+            sessionID: conversationId, transcriptPath: transcriptPath)
         event.antigravityNewInvocation = invocationNum != nil && terminationReason == nil && fullyIdle == nil
-        if event.antigravityNewInvocation == true,
-           let count = initialNumSteps, count > 0, count <= Int(Int32.max) {
-            // The native count includes the current thinking step, even when
-            // its database write has not been flushed before the Hook runs.
-            event.antigravityStepFloor = count - 1
+        if event.antigravityNewInvocation == true {
+            if let num = invocationNum, num >= 0, num <= Int(Int32.max) {
+                event.antigravityInvocationNum = num
+            }
+            if let count = initialNumSteps, count > 0, count <= Int(Int32.max) {
+                event.antigravityInitialNumSteps = count
+                // The native count includes the current thinking step, even when
+                // its database write has not been flushed before the Hook runs.
+                event.antigravityStepFloor = count - 1
+            }
         } else if invocationNum == nil, let index = stepIdx, index >= 0, index <= Int(Int32.max) {
             event.antigravityStepFloor = index
         }
         if state == .done {
             switch reason {
-            case "error", "max_steps_exceeded": event.turnResult = .failed
+            case let reason? where Self.failureReasons.contains(reason): event.turnResult = .failed
             case let reason? where Self.cancelReasons.contains(reason): event.turnResult = .cancelled
             default: event.turnResult = .completed
             }
@@ -97,6 +101,7 @@ public struct AntigravityHookPayload: Decodable, Equatable {
     }
 
     private static let cancelReasons: Set<String> = ["cancelled", "canceled", "interrupted", "user_cancel", "user_canceled", "user_cancelled"]
+    private static let failureReasons: Set<String> = ["error", "max_steps_exceeded", "max_invocations", "max_forced_invocations", "max_token_budget_exceeded"]
 
     static func activity(_ call: ToolCall) -> String {
         let name = call.name?.lowercased() ?? ""

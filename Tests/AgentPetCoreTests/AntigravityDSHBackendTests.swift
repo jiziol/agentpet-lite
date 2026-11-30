@@ -16,6 +16,10 @@ final class AntigravityDSHBackendTests: XCTestCase {
             XCTAssertFalse(AntigravityHostOrigin.isDSHExecutable(path, bundleIdentifier: { _ in "com.deepseek.dsh" }))
         }
         XCTAssertFalse(AntigravityHostOrigin.isDSHExecutable("/Applications/AionUi.app/Contents/MacOS/AionUi", bundleIdentifier: { _ in "com.aionui.app" }))
+        XCTAssertTrue(AntigravityHostOrigin.isDesktopExecutable("/Applications/Antigravity.app/Contents/MacOS/Antigravity", bundleIdentifier: { _ in "com.google.antigravity" }))
+        XCTAssertTrue(AntigravityHostOrigin.isDesktopExecutable("/Applications/Antigravity.app/Contents/Resources/bin/language_server", bundleIdentifier: { _ in "com.google.antigravity" }))
+        XCTAssertFalse(AntigravityHostOrigin.isDesktopExecutable("/Applications/Antigravity.app/Contents/Resources/bin/language_server", bundleIdentifier: { _ in "com.deepseek.dsh" }))
+        XCTAssertFalse(AntigravityHostOrigin.isDesktopExecutable("/usr/local/bin/agy", bundleIdentifier: { _ in "com.google.antigravity" }))
     }
     func testMainAndAuxiliaryDSHInvocationsAreTrackedButNotDisplayedOrRewardedTwice() throws {
         for title in ["Normal main conversation", "Auxiliary title request"] {

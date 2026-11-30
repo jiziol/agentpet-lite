@@ -623,14 +623,14 @@
 "connection.authentication" = "介面要求驗證。請透過用戶端正常登入；Test 不複製憑證或更改權限。";
 "connection.versionUnsupported" = "不支援此 OpenCode 版本。請使用 V1 ≥1.18.34 或 V2 ≥2.0.29 後重試。";
 "connection.outputLimit" = "介面輸出超過限制，臨時程序已停止。";
-"connection.agyUnsupported" = "此 agy CLI 尚無已核實的公開無推理本地交握路徑，無法回報連線成功。請透過正常使用驗證 Hook。";
+"connection.agyUnsupported" = "agy Test 需要可辨識的 1.5.0 或更新正式版。請確認本機 agy 版本後重試。";
 "connection.unmaintained" = "此相容入口不新增連線測試維護，未啟動用戶端程序。";
 "connection.scope" = "僅測試本次臨時本地介面，不驗證模型權限、Hook、氣泡、任務生命週期或導覽；設定狀態不變。";
 "connection.scope.codex" = "Codex：隔離 app-server stdio initialize → initialized，不建立執行緒或 turn。此交握不需模型帳號登入。";
 "connection.scope.opencode" = "OpenCode：V2 透過 api --standalone GET /api/info 使用原生私有服務驗證；V1 使用 ACP initialize。不開啟共享服務或工作階段。";
 "connection.scope.pi" = "Pi：離線 RPC get_state，不儲存工作階段，不載入工具、MCP 或擴充；不驗證模型認證。";
 "connection.scope.dsh" = "唯讀檢查 DSH 日常桌面接入。不安裝外掛、不發起模型對話、不修改設定，也不觸發跳轉或閱讀回條。";
-"connection.scope.antigravity" = "本測試不傳送 prompt，也不啟動 Remote Control 常駐程序。";
+"connection.scope.antigravity" = "在暫存目錄中驗證本機 ACP 交握。帳號驗證、Hook 載入、模型存取和工作階段導覽需另行驗證。";
 "connection.scope.claude" = "現有安裝與移除繼續依相容入口政策保留。";
 "integration.install" = "Install 僅註冊 AgentPet Lite；Remove 僅清除可識別的 AgentPet Lite 註冊，保留用戶端、共享設定與使用者資料。";
 "integration.stale" = "已識別的舊 AgentPet Lite 註冊需要更新。「已配置」僅表示註冊存在。請先安全 Remove，再 Install；歸屬檢查和備份繼續生效，有衝突時先處理。";
@@ -905,6 +905,8 @@
 "usage.zeroDay" = "記錄完整，這一天的用量確認為 0。";
 
 /* OpenCode session navigation capability */
+"navigation.agy.desktop.accessibility" = "請在 macOS「輔助使用」中允許 AgentPet Lite，以切換 Antigravity 桌面會話";
+"navigation.agy.desktop.unconfirmed" = "無法確認已開啟對應的 Antigravity 會話，請重試";
 "navigation.opencode.unsupported" = "OpenCode V2 導航需 ≥2.2.2 且已載入 TUI 外掛；請 Update 接入，工作結束後 reload 並重開 TUI";
 "navigation.opencode.failed" = "OpenCode 會話跳轉未成功；請在原用戶端中手動切換";
 
@@ -931,3 +933,12 @@
 "ao.attention.historyHint" = "這是先前儲存的等待提醒，不代表會話仍在等待。目前狀態以任務狀態列為準。";
 "ao.attention.acknowledge" = "知道了";
 "ao.attention.acknowledgeHint" = "僅收起這一條提醒；不會批准操作，也不會將會話回覆標為已讀。";
+
+/* Unread task bubble auto-clear */
+"Auto-clear unread tasks" = "未讀自動清理";
+"Auto-clear after" = "清理時長";
+"15 minutes" = "15 分鐘";
+"30 minutes" = "30 分鐘";
+"1 hour" = "1 小時";
+"3 hours" = "3 小時";
+"Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list." = "僅收起已確認成功且未讀的桌面任務氣泡；會話紀錄和未讀狀態仍保留在選單列任務列表中。";

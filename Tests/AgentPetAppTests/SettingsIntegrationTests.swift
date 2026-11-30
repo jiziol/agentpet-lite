@@ -85,7 +85,19 @@ final class IntegrationConnectionModelTests: XCTestCase {
         let model = SettingsModel(integrationSetup: service)
         model.refresh()
         XCTAssertEqual(model.configurationLabel(.codex), "未配置")
-        let connection = LocalAgentConnectionTest(executableOverrides: [.codex: binary.path], timeout: 5)
+        let agy = root.appendingPathComponent("agy")
+        try Data("""
+        #!/usr/bin/env python3
+        import json,sys
+        if sys.argv[1:]==['--version']: print('1.5.17');sys.exit(0)
+        request=json.loads(sys.stdin.readline())
+        assert request['method']=='initialize'
+        print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':
+                          {'protocolVersion':1,'agentInfo':{'name':'Antigravity ACP Server'}}}),flush=True)
+        sys.stdin.read()
+        """.utf8).write(to: agy)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: agy.path)
+        let connection = LocalAgentConnectionTest(executableOverrides: [.codex: binary.path, .antigravity: agy.path], timeout: 5)
         model.startConnectionTest(.codex, service: connection)
         let id = model.connectionTests[.codex]?.id
         model.startConnectionTest(.codex, service: connection)
@@ -101,7 +113,9 @@ final class IntegrationConnectionModelTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(model.connectionTests[.codex]?.result?.status, .cancelled)
-        XCTAssertEqual(model.connectionTests[.antigravity]?.result?.status, .unsupported)
+        XCTAssertEqual(model.connectionTests[.antigravity]?.result?.status, .connected)
+        XCTAssertEqual(model.configurationLabel(.antigravity), "未配置")
+        XCTAssertEqual(try service.inspect(.antigravity).configuration, .absent)
         XCTAssertEqual(model.configurationLabel(.codex), "未配置")
         XCTAssertEqual(try service.inspect(.codex).configuration, .absent)
         XCTAssertEqual(model.connectionTests[.codex]?.id, id)

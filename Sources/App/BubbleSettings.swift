@@ -233,6 +233,29 @@ enum ReadResultRetention: String, CaseIterable, Codable {
     }
 }
 
+/// Presentation-only auto-clear delay for confirmed-successful, still-unread desktop task bubbles.
+enum UnreadAutoClearDuration: String, CaseIterable, Codable {
+    case fifteenMinutes, thirtyMinutes, oneHour, threeHours
+
+    var seconds: TimeInterval {
+        switch self {
+        case .fifteenMinutes: return 15 * 60
+        case .thirtyMinutes: return 30 * 60
+        case .oneHour: return 60 * 60
+        case .threeHours: return 3 * 60 * 60
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .fifteenMinutes: return NSLocalizedString("15 minutes", comment: "")
+        case .thirtyMinutes: return NSLocalizedString("30 minutes", comment: "")
+        case .oneHour: return NSLocalizedString("1 hour", comment: "")
+        case .threeHours: return NSLocalizedString("3 hours", comment: "")
+        }
+    }
+}
+
 enum MinStateFilter: String, CaseIterable, Codable {
     case all, doneAndAbove, workingAndWaiting, workingOnly
 
@@ -260,7 +283,7 @@ enum MinStateFilter: String, CaseIterable, Codable {
 
 @MainActor
 final class BubbleSettings: ObservableObject {
-    static let shared = BubbleSettings()
+    static let shared = BubbleSettings(defaults: .standard, notifiesDaemon: true)
 
     enum FontSize: String, CaseIterable, Codable {
         case small, medium, large
@@ -376,8 +399,23 @@ final class BubbleSettings: ObservableObject {
     @Published var readResultRetention: ReadResultRetention {
         didSet {
             ud.set(readResultRetention.rawValue, forKey: Keys.readResultRetention)
-            AppDaemon.shared.applyReadResultRetention()
+            if notifiesDaemon { AppDaemon.shared.applyReadResultRetention() }
         }
+    }
+    @Published var unreadAutoClearEnabled: Bool {
+        didSet {
+            ud.set(unreadAutoClearEnabled, forKey: Keys.unreadAutoClearEnabled)
+            if notifiesDaemon { AppDaemon.shared.applyBubbleExpirySettings() }
+        }
+    }
+    @Published var unreadAutoClearDuration: UnreadAutoClearDuration {
+        didSet {
+            ud.set(unreadAutoClearDuration.rawValue, forKey: Keys.unreadAutoClearDuration)
+            if notifiesDaemon { AppDaemon.shared.applyBubbleExpirySettings() }
+        }
+    }
+    var effectiveUnreadAutoClear: UnreadAutoClearDuration? {
+        unreadAutoClearEnabled ? unreadAutoClearDuration : nil
     }
     /// Saved user preference for passing clicks through the task bubble.
     /// The effective window state is derived separately in
@@ -496,7 +534,8 @@ final class BubbleSettings: ObservableObject {
 
     // MARK: Private
 
-    private let ud = UserDefaults.standard
+    private let ud: UserDefaults
+    private let notifiesDaemon: Bool
 
     private enum Keys {
         static let customLayout    = "agentpet.bubble.customLayout"
@@ -510,6 +549,8 @@ final class BubbleSettings: ObservableObject {
         static let dotStyle        = "agentpet.bubble.dotStyle"
         static let maxSessions     = "agentpet.bubble.maxSessions"
         static let readResultRetention = "agentpet.bubble.readResultRetention"
+        static let unreadAutoClearEnabled = "agentpet.bubble.unreadAutoClearEnabled"
+        static let unreadAutoClearDuration = "agentpet.bubble.unreadAutoClearDuration"
         static let taskBubbleClickThrough = "agentpet.bubble.taskBubbleClickThrough"
         static let minStateFilter  = "agentpet.bubble.minStateFilter"
         static let sessionGrouping     = "agentpet.bubble.sessionGrouping"
@@ -528,32 +569,36 @@ final class BubbleSettings: ObservableObject {
         static let reactiveBubblesEnabled = "agentpet.bubble.reactiveBubblesEnabled"
     }
 
-    init() {
-        customLayout   = Self.loadJSON(Keys.customLayout) ?? .original
-        separatorChar  = ud.string(forKey: Keys.separatorChar) ?? "·"
-        fontSize       = FontSize(rawValue: ud.string(forKey: Keys.fontSize) ?? "") ?? .medium
-        opacity        = Self.normalizedOpacity(ud.object(forKey: Keys.opacity) as? Double ?? 0.0)
-        textOpacity = Self.normalizedTextOpacity(ud.object(forKey: Keys.textOpacity) as? Double ?? 1)
-        messageDuration = Self.normalizedMessageDuration(ud.object(forKey: Keys.messageDuration) as? Double ?? 5)
-        superchatEnabled = Self.loadSuperchatEnabled(defaults: ud)
-        theme          = Theme(rawValue: ud.string(forKey: Keys.theme) ?? "") ?? .system
-        dotStyle       = DotStyle(rawValue: ud.string(forKey: Keys.dotStyle) ?? "") ?? .plain
-        maxSessions    = ud.object(forKey: Keys.maxSessions) as? Int ?? 5
-        minStateFilter = MinStateFilter(rawValue: ud.string(forKey: Keys.minStateFilter) ?? "") ?? .all
-        readResultRetention = ReadResultRetention(rawValue: ud.string(forKey: Keys.readResultRetention) ?? "") ?? .threeSeconds
-        taskBubbleClickThrough = ud.object(forKey: Keys.taskBubbleClickThrough) as? Bool ?? false
-        sessionGrouping = Self.loadSessionGrouping()
-        groupByKind     = ud.bool(forKey: Keys.groupByKind)
-        displayMode = BubbleDisplayMode(rawValue: ud.string(forKey: Keys.displayMode) ?? "") ?? .carousel
-        multiAgentBubbleEnabled = ud.object(forKey: Keys.multiAgentBubbleEnabled) as? Bool ?? true
-        petBubbleEnabled = Self.loadCodexLowQuotaReminderEnabled(defaults: ud)
-        hiddenKinds        = Set((Self.loadJSON(Keys.hiddenKinds) as [String]? ?? []).compactMap(AgentKind.init(rawValue:)))
-        showAionUiTeams    = ud.object(forKey: Keys.showAionUiTeams) as? Bool ?? true
-        showDSHTUI        = ud.object(forKey: Keys.showDSHTUI) as? Bool ?? false
-        aoExperimentEnabled = ud.object(forKey: AOExperiment.preferenceKey) as? Bool ?? false
-        iconChoices    = Self.loadJSON(Keys.iconChoices) ?? [:]
-        activityTheme  = ActivityTheme(rawValue: ud.string(forKey: Keys.activityTheme) ?? "") ?? .chef
-        ActivityFormatter.currentTheme = activityTheme
+    init(defaults: UserDefaults = .standard, notifiesDaemon: Bool = false) {
+        self.ud = defaults
+        self.notifiesDaemon = notifiesDaemon
+        customLayout   = Self.loadJSON(Keys.customLayout, defaults: defaults) ?? .original
+        separatorChar  = defaults.string(forKey: Keys.separatorChar) ?? "·"
+        fontSize       = FontSize(rawValue: defaults.string(forKey: Keys.fontSize) ?? "") ?? .medium
+        opacity        = Self.normalizedOpacity(defaults.object(forKey: Keys.opacity) as? Double ?? 0.0)
+        textOpacity = Self.normalizedTextOpacity(defaults.object(forKey: Keys.textOpacity) as? Double ?? 1)
+        messageDuration = Self.normalizedMessageDuration(defaults.object(forKey: Keys.messageDuration) as? Double ?? 5)
+        superchatEnabled = Self.loadSuperchatEnabled(defaults: defaults)
+        theme          = Theme(rawValue: defaults.string(forKey: Keys.theme) ?? "") ?? .system
+        dotStyle       = DotStyle(rawValue: defaults.string(forKey: Keys.dotStyle) ?? "") ?? .plain
+        maxSessions    = defaults.object(forKey: Keys.maxSessions) as? Int ?? 5
+        minStateFilter = MinStateFilter(rawValue: defaults.string(forKey: Keys.minStateFilter) ?? "") ?? .all
+        readResultRetention = ReadResultRetention(rawValue: defaults.string(forKey: Keys.readResultRetention) ?? "") ?? .threeSeconds
+        unreadAutoClearEnabled = defaults.object(forKey: Keys.unreadAutoClearEnabled) as? Bool ?? false
+        unreadAutoClearDuration = UnreadAutoClearDuration(rawValue: defaults.string(forKey: Keys.unreadAutoClearDuration) ?? "") ?? .thirtyMinutes
+        taskBubbleClickThrough = defaults.object(forKey: Keys.taskBubbleClickThrough) as? Bool ?? false
+        sessionGrouping = Self.loadSessionGrouping(defaults: defaults)
+        groupByKind     = defaults.bool(forKey: Keys.groupByKind)
+        displayMode = BubbleDisplayMode(rawValue: defaults.string(forKey: Keys.displayMode) ?? "") ?? .carousel
+        multiAgentBubbleEnabled = defaults.object(forKey: Keys.multiAgentBubbleEnabled) as? Bool ?? true
+        petBubbleEnabled = Self.loadCodexLowQuotaReminderEnabled(defaults: defaults)
+        hiddenKinds        = Set((Self.loadJSON(Keys.hiddenKinds, defaults: defaults) as [String]? ?? []).compactMap(AgentKind.init(rawValue:)))
+        showAionUiTeams    = defaults.object(forKey: Keys.showAionUiTeams) as? Bool ?? true
+        showDSHTUI        = defaults.object(forKey: Keys.showDSHTUI) as? Bool ?? false
+        aoExperimentEnabled = defaults.object(forKey: AOExperiment.preferenceKey) as? Bool ?? false
+        iconChoices    = Self.loadJSON(Keys.iconChoices, defaults: defaults) ?? [:]
+        activityTheme  = ActivityTheme(rawValue: defaults.string(forKey: Keys.activityTheme) ?? "") ?? .chef
+        if notifiesDaemon { ActivityFormatter.currentTheme = activityTheme }
     }
 
     static func loadCodexLowQuotaReminderEnabled(defaults: UserDefaults) -> Bool {
@@ -567,19 +612,18 @@ final class BubbleSettings: ObservableObject {
         ud.set(try? JSONEncoder().encode(value), forKey: key)
     }
 
-    private static func loadJSON<T: Decodable>(_ key: String) -> T? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+    private static func loadJSON<T: Decodable>(_ key: String, defaults: UserDefaults = .standard) -> T? {
+        guard let data = defaults.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    private static func loadSessionGrouping() -> BubbleSessionGrouping {
-        let ud = UserDefaults.standard
-        if let raw = ud.string(forKey: Keys.sessionGrouping),
+    private static func loadSessionGrouping(defaults: UserDefaults = .standard) -> BubbleSessionGrouping {
+        if let raw = defaults.string(forKey: Keys.sessionGrouping),
            let mode = BubbleSessionGrouping(rawValue: raw) {
             return mode
         }
         // Migrate from the old collapseDuplicates toggle.
-        if ud.object(forKey: Keys.collapseDuplicates) as? Bool == false {
+        if defaults.object(forKey: Keys.collapseDuplicates) as? Bool == false {
             return .allSessions
         }
         return .byKind

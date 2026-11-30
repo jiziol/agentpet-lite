@@ -69,6 +69,8 @@ public enum DSHSessionReducer {
             } else { guard observation.hostStartedAt > old.hostStartedAt else { return nil } }
             if let turn = old.turn, let incoming = observation.turn, incoming < turn { return nil }
             if old.turn == observation.turn && old.result == .cancelled && observation.result != .cancelled { return nil }
+            if old.turn == observation.turn && old.phase == .done && old.result == .completed &&
+                observation.phase == .working && observation.pending.isEmpty { return nil }
         }
         // Merely loading old completed history cannot create a new unread card.
         if previous == nil && observation.baseline && observation.phase != .working && observation.pending.isEmpty { return nil }
@@ -124,7 +126,12 @@ public enum DSHSessionReducer {
         session.humanRequests = pending
         session.pendingApproval = nil // DSH decisions stay exclusively in DSH.
         session.turnStartedAt = observation.startedAt
-        session.turnEndedAt = observation.endedAt
+        if !newTurn, previous?.dsh?.phase == .done, previous?.dsh?.result == .completed,
+           observation.phase == .done, observation.result == .completed, let ended = previous?.turnEndedAt {
+            session.turnEndedAt = ended
+        } else {
+            session.turnEndedAt = observation.endedAt
+        }
         if let title = safeLabel(event.title) { session.title = title }
         if let model = safeLabel(event.model) { session.model = model }
         if let project = safeLabel(event.project) { session.project = project }

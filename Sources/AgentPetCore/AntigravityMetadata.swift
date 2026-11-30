@@ -1,10 +1,31 @@
 import Foundation
 
-/// Reads only the title of the exact native CLI conversation. No cwd fallback.
+/// Reads only the title of the exact native conversation. No cwd fallback.
 public enum AntigravityMetadata {
+    /// Identifies whether an exact native transcript path belongs to the
+    /// Desktop (`~/.gemini/antigravity`) or CLI (`~/.gemini/antigravity-cli`)
+    /// data root. Returns `nil` when the path does not match either root.
+    public static func isDesktopTranscript(sessionID: String, transcriptPath: String?,
+                                           cliHome: String = NSHomeDirectory() + "/.gemini/antigravity-cli") -> Bool? {
+        guard UUID(uuidString: sessionID) != nil, let transcriptPath, !transcriptPath.isEmpty else { return nil }
+        let directory = URL(fileURLWithPath: transcriptPath).standardizedFileURL.deletingLastPathComponent().path
+        let cliRoot = URL(fileURLWithPath: cliHome, isDirectory: true).standardizedFileURL
+        let cliLogs = cliRoot.appendingPathComponent("brain/\(sessionID)/.system_generated/logs").path
+        if directory == cliLogs { return false }
+        guard cliRoot.lastPathComponent == "antigravity-cli" else { return nil }
+        let desktopLogs = cliRoot.deletingLastPathComponent()
+            .appendingPathComponent("antigravity/brain/\(sessionID)/.system_generated/logs").path
+        return directory == desktopLogs ? true : nil
+    }
+
     public static func title(sessionID: String, transcriptPath: String?, home: String = NSHomeDirectory() + "/.gemini/antigravity-cli") -> String? {
         guard UUID(uuidString: sessionID) != nil else { return nil }
-        let annotation = home + "/annotations/" + sessionID + ".pbtxt"
+        let transcript = transcriptPath.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        var dataRoot = URL(fileURLWithPath: home, isDirectory: true)
+        if isDesktopTranscript(sessionID: sessionID, transcriptPath: transcriptPath, cliHome: home) == true {
+            dataRoot = dataRoot.deletingLastPathComponent().appendingPathComponent("antigravity")
+        }
+        let annotation = dataRoot.appendingPathComponent("annotations/\(sessionID).pbtxt").path
         if let file = FileHandle(forReadingAtPath: annotation) {
             defer { try? file.close() }
             if let bytes = try? file.read(upToCount: 16_384), let text = String(data: bytes, encoding: .utf8) {
@@ -18,18 +39,28 @@ public enum AntigravityMetadata {
                 }
             }
         }
-        guard let transcriptPath,
-              URL(fileURLWithPath: transcriptPath).pathComponents.contains(sessionID),
-              let file = FileHandle(forReadingAtPath: transcriptPath) else { return nil }
+        guard let transcript, transcript.pathComponents.contains(sessionID),
+              let file = FileHandle(forReadingAtPath: transcript.path) else { return nil }
         defer { try? file.close() }
         guard let bytes = try? file.read(upToCount: 65_536) else { return nil }
         for line in bytes.split(separator: 0x0A) {
             guard let root = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                   root["type"] as? String == "USER_INPUT", root["source"] as? String == "USER_EXPLICIT",
-                  let content = root["content"] as? String, let title = compact(content) else { continue }
+                  let content = root["content"] as? String, let title = displayTitle(content) else { continue }
             return title
         }
         return nil
+    }
+
+    /// The desktop transcript wraps the user's text before adding its context.
+    /// Previously saved fallback titles may have been clipped before the end tag.
+    public static func displayTitle(_ text: String) -> String? {
+        let request = text.drop(while: { $0.isWhitespace })
+        let opening = "<USER_REQUEST>"
+        guard request.hasPrefix(opening) else { return compact(text) }
+        let body = request.dropFirst(opening.count)
+        let end = body.range(of: "</USER_REQUEST>")?.lowerBound ?? body.endIndex
+        return compact(String(body[..<end]))
     }
 
     /// PostToolUse omits tool details. Read the exact snapshot and label it as

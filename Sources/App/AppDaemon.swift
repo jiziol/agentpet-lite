@@ -3,6 +3,43 @@ import AppKit
 import AgentPetCore
 import os
 
+/// Schedules a single main-runloop timer to the earliest future bubble expiry
+/// deadline (read-result retention, unread auto-clear, or quiet AO project
+/// retirement). A monotonic generation fences callbacks from superseded turns.
+@MainActor
+final class BubbleExpiryScheduler {
+    private var timer: Timer?
+    private var generation: UInt64 = 0
+    private(set) var scheduledDeadline: Date?
+
+    func schedule(deadline: Date?, now: Date = Date(), onFire: @escaping @MainActor () -> Void) {
+        timer?.invalidate()
+        timer = nil
+        generation &+= 1
+        scheduledDeadline = deadline
+        guard let deadline else { return }
+        let expected = generation
+        let interval = max(0.001, deadline.timeIntervalSince(now))
+        let next = Timer(timeInterval: interval, repeats: false) { _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == expected else { return }
+                self.timer = nil
+                self.scheduledDeadline = nil
+                onFire()
+            }
+        }
+        timer = next
+        RunLoop.main.add(next, forMode: .common)
+    }
+
+    func invalidate() {
+        timer?.invalidate()
+        timer = nil
+        generation &+= 1
+        scheduledDeadline = nil
+    }
+}
+
 /// Owns the live session state inside the running app: starts the socket
 /// server, drains any queued events on launch, applies incoming events and
 /// prunes stale ones, and publishes a display-ordered list to the UI.
@@ -27,7 +64,8 @@ final class AppDaemon: ObservableObject {
         EventSocketServer(path: $0 + "/agentpet.sock")
     }
     private var pruneTimer: Timer?
-    private var readResultTimer: Timer?
+    private let expiryScheduler = BubbleExpiryScheduler()
+    private var wakeObserver: Any?
     @Published private(set) var navigationMessages: [String: String] = [:]
     private var isRunning = false
     private var endedDismissal = EndedTaskDismissalState(data: UserDefaults.standard.data(forKey: EndedTaskDismissalState.defaultsKey))
@@ -107,8 +145,12 @@ final class AppDaemon: ObservableObject {
                 eventName: "NativeLogCancellation", timestamp: signal.timestamp)
             event.turnResult = .cancelled
             AntigravityEventTrace.record(event, state: stopped.state)
-        case .antigravitySQLite:
-            guard store.apply(value) != nil else { return }
+        case .antigravitySQLite(let id, let evidence):
+            let before = store.session(id: id)?.state
+            guard let stopped = store.apply(value) else { return }
+            if evidence.turnResult == .failed {
+                notifyIfNeeded(before: before, session: stopped)
+            }
         case .codexLifecycle(let id, let event):
             let prior = store.session(id: id), before = prior?.state
             guard let session = store.apply(value) else { return }
@@ -129,7 +171,11 @@ final class AppDaemon: ObservableObject {
         speechInbox.clear(); opencodeSpeech.reset(enabled: false, now: Date())
         dshSpeechInbox.clear(); dshSpeech.reset(enabled: false, now: Date())
         pruneTimer?.invalidate(); pruneTimer = nil
-        readResultTimer?.invalidate(); readResultTimer = nil
+        expiryScheduler.invalidate()
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         server.stop(); localCompatibilityServer?.stop()
         navigation.stop(); metadata.stop(); observation.stop(); aoHost.stop(); aoSessionReading.stop()
         PetController.shared.clearProgress()
@@ -208,6 +254,14 @@ final class AppDaemon: ObservableObject {
 
         pruneTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
             Task { @MainActor [weak self] in self?.prune() }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                self.refresh()
+            }
         }
         // NativeUsageProbe owns Codex quota reminders independently of idle speech.
     }
@@ -643,13 +697,22 @@ final class AppDaemon: ObservableObject {
             notifyIfNeeded(before: .working, session: session)
         }
         store.prune(now: Date())
-        guard store.sorted != sessions else { return }
+        let expiryReached = expiryScheduler.scheduledDeadline.map { Date() >= $0 } ?? false
+        guard store.sorted != sessions || expiryReached else { return }
         refresh()
     }
 
     func applyReadResultRetention() {
         guard isRunning else { return }
         configureReadResultRetention()
+        refresh()
+    }
+
+    func applyBubbleExpirySettings() {
+        guard isRunning else {
+            PetController.shared.applySettingsChange()
+            return
+        }
         refresh()
     }
 
@@ -661,18 +724,17 @@ final class AppDaemon: ObservableObject {
     }
 
     private func scheduleReadResultExpiry() {
-        readResultTimer?.invalidate(); readResultTimer = nil
         let now = Date()
-        guard let deadline = BubblePresentation.nextReadResultDeadline(sessions,
-            retention: BubbleSettings.shared.readResultRetention, now: now) else { return }
-        let timer = Timer(timeInterval: max(0.001, deadline.timeIntervalSince(now)), repeats: false) { _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isRunning else { return }
-                self.refresh()
-            }
+        let deadline = BubblePresentation.nextExpiryDeadline(
+            sessions,
+            retention: BubbleSettings.shared.readResultRetention,
+            unreadAutoClear: BubbleSettings.shared.effectiveUnreadAutoClear,
+            now: now
+        )
+        expiryScheduler.schedule(deadline: deadline, now: now) { [weak self] in
+            guard let self, self.isRunning else { return }
+            self.refresh()
         }
-        readResultTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func refresh() {

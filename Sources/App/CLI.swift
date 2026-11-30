@@ -26,7 +26,10 @@ enum HookCLI {
         // must not create a task, notification or usage receipt in the daemon.
         if kind == .codex, CodexHookOrigin.isAionUiTitle() { exit(0) }
 
-        if kind == .antigravity { event?.antigravityFromDSH = AntigravityHostOrigin.isDSH() }
+        if kind == .antigravity {
+            event?.antigravityFromDSH = AntigravityHostOrigin.isDSH()
+            if AntigravityHostOrigin.isDesktop() { event?.antigravityDesktop = true }
+        }
         event?.dshTUI = DSHTUIOrigin.isHosted()
 
         // Tag the event with the terminal we're running in, so a click on the

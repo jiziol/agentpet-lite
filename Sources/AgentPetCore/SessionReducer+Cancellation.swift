@@ -13,8 +13,10 @@ extension SessionReducer {
               cancellation.matches(stepFloor: session.antigravityStepFloor, latestHookAt: session.antigravityEventAt ?? session.updatedAt) else { return nil }
         let endedAt = max(cancellation.observedAt ?? cancellation.timestamp,
                           (session.antigravityEventAt ?? session.updatedAt).addingTimeInterval(0.000001))
-        var event = AgentEvent(sessionId: id, agentKind: .antigravity, eventName: "done", message: "任务已停止", timestamp: endedAt)
-        event.turnResult = .cancelled
+        let failed = cancellation.turnResult == .failed
+        var event = AgentEvent(sessionId: id, agentKind: .antigravity, eventName: "done",
+            message: failed ? "任务结束，发生错误" : "任务已停止", timestamp: endedAt)
+        event.turnResult = failed ? .failed : .cancelled
         return apply(event, now: event.timestamp)
     }
 

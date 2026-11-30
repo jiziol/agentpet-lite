@@ -113,7 +113,7 @@ extension SessionReducer {
         guard let old = byID[id], old.agentKind == .codex else { return }
         byID[id]?.title = record.title
         if let model = record.model { byID[id]?.model = model }
-        byID[id]?.codexDesktop = record.isDesktop
+        byID[id]?.codexDesktop = record.isDesktop || record.desktopFallback
         byID[id]?.codexHome = home
         // A successful exact-ID native thread lookup is stronger evidence than
         // the diagnostic-only fallback. Missing/error lookups never call here.

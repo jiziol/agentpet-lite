@@ -17,6 +17,7 @@ private final class ObservationInstanceFence: @unchecked Sendable {
 /// completions. UI visibility/occlusion never stops native observation.
 @MainActor
 final class SessionObservationCoordinator {
+    private static let agyInputLimit = 64
     private let fence = ObservationInstanceFence()
     private var instances: [String: SessionInstance] = [:]
     private var codexPaths: [String: String] = [:]
@@ -27,16 +28,21 @@ final class SessionObservationCoordinator {
     private let current: (String) -> AgentSession?
     private let message: (String, CodexVisibleMessage) -> Void
     private let agyMessage: (String, AntigravityVisibleMessage) -> Void
-    private let agySpeechPath: (String) -> String?
+    private let agySpeechPath: (AgentSession) -> String?
+    private let agyInputPath: (AgentSession) -> String?
     private var messagesEnabledAt: Date?
     init(current: @escaping (String) -> AgentSession?, receive: @escaping (SessionObservation) -> Void,
          human: @escaping (String, AgentKind, HumanIntervention, Date) -> Void,
          message: @escaping (String, CodexVisibleMessage) -> Void = { _, _ in },
          agyMessage: @escaping (String, AntigravityVisibleMessage) -> Void = { _, _ in },
-         agySpeechPath: @escaping (String) -> String? = { AntigravityHumanInput.databasePath(sessionID: $0) }) {
+         agySpeechPath: ((String) -> String?)? = nil,
+         agyInputPath: ((String) -> String?)? = nil,
+         agySessionDatabasePath: ((AgentSession) -> String?)? = nil) {
         self.current = current; self.receive = receive; self.human = human; self.message = message
         self.agyMessage = agyMessage
-        self.agySpeechPath = agySpeechPath
+        let defaultPath: (AgentSession) -> String? = agySessionDatabasePath ?? { AntigravityHumanInput.databasePath(for: $0) }
+        self.agySpeechPath = agySpeechPath.map { override in { override($0.id) } } ?? defaultPath
+        self.agyInputPath = agyInputPath.map { override in { override($0.id) } } ?? defaultPath
     }
     private lazy var agySpeech = AntigravitySpeechWatcher { [weak self] id, message in
         Task { @MainActor [weak self] in
@@ -78,11 +84,10 @@ final class SessionObservationCoordinator {
         codexBindings[session.id] = CodexBinding(instance: instance, watcher: watcher)
         return watcher
     }
-    private func agyWatcher(_ session: AgentSession) -> AntigravityHumanInputWatcher? {
+    private func agyWatcher(_ session: AgentSession) -> AntigravityHumanInputWatcher {
         let instance = SessionInstance(session)
         if let binding = agyBindings[session.id], binding.instance == instance { return binding.watcher }
         agyBindings.removeValue(forKey: session.id)?.watcher.retainObservationIDs([])
-        guard agyBindings.count < 64 else { return nil } // retain the existing aggregate limit
         let watcher = AntigravityHumanInputWatcher(cancellationHandler: { [weak self] id, signal in
             Task { @MainActor [weak self] in self?.deliver(.init(.antigravitySQLite(sessionID: id, signal), observedAt: Date()), instance: instance) }
         }) { [weak self] id, change, at in
@@ -133,30 +138,38 @@ final class SessionObservationCoordinator {
             if let path = codexPaths[session.id] { codexWatcher(session).watch(sessionID: session.id, path: path) }
         }
         let agy = sessions.filter { $0.agentKind == .antigravity }
-        let agyIDs = Set(agy.map(\.id))
-        let speech = agy.compactMap { session in
-            messagesEnabledAt.flatMap { AntigravityVisibleMessage.Boundary(session: session, enabledAt: $0) }
+        let speech: [(AgentSession, AntigravityVisibleMessage.Boundary)] = agy.compactMap { session in
+            messagesEnabledAt.flatMap { enabledAt in
+                AntigravityVisibleMessage.Boundary(session: session, enabledAt: enabledAt).map { (session, $0) }
+            }
         }
-        agySpeech.retain(sessionIDs: Set(speech.map(\.sessionID)))
-        for boundary in speech {
-            if let path = agySpeechPath(boundary.sessionID) {
+        agySpeech.retain(sessionIDs: Set(speech.map { $0.1.sessionID }))
+        for (session, boundary) in speech {
+            if let path = agySpeechPath(session) {
                 agySpeech.watch(path: path, boundary: boundary)
             }
         }
-        for id in Array(agyBindings.keys) where !agyIDs.contains(id) || changed.contains(id) {
+        let active = agy.filter { $0.state == .working || $0.state == .waiting }
+        let activeIDs = Set(active.map(\.id))
+        let history = agy.filter { !activeIDs.contains($0.id) }
+        // Keep the descriptor budget available to sessions that can actually
+        // be waiting right now, even after restoring a full set of histories.
+        let input = (active + history).compactMap { session in
+            agyInputPath(session).map { (session, $0) }
+        }.prefix(Self.agyInputLimit)
+        let inputIDs = Set(input.map { $0.0.id })
+        for id in Array(agyBindings.keys) where !inputIDs.contains(id) || changed.contains(id) {
             agyBindings.removeValue(forKey: id)?.watcher.retainObservationIDs([])
         }
-        let active = agy.filter { $0.state == .working || $0.state == .waiting }
         let hosted = active.filter { $0.validAionUiConversation != nil }
         aion.retainObservationIDs(Set(hosted.compactMap { $0.validAionUiConversation?.id }))
         for session in hosted { aion.watch(session) }
-        agyLogs.retainObservationIDs(Set(active.map(\.id)).subtracting(changed))
-        for session in active { agyLogs.watch(sessionID: session.id, latestHookAt: session.antigravityEventAt ?? session.updatedAt) }
-        for session in agy {
-            if let path = AntigravityHumanInput.databasePath(sessionID: session.id) {
-                agyWatcher(session)?.watch(sessionID: session.id, path: path, pending: session.humanRequests ?? [],
-                    latestHookAt: session.antigravityEventAt ?? session.updatedAt, stepFloor: session.antigravityStepFloor)
-            }
+        let cliActive = active.filter { $0.antigravityDesktop != true }
+        agyLogs.retainObservationIDs(Set(cliActive.map(\.id)).subtracting(changed))
+        for session in cliActive { agyLogs.watch(sessionID: session.id, latestHookAt: session.antigravityEventAt ?? session.updatedAt) }
+        for (session, path) in input {
+            agyWatcher(session).watch(sessionID: session.id, path: path, pending: session.humanRequests ?? [],
+                latestHookAt: session.antigravityEventAt ?? session.updatedAt, stepFloor: session.antigravityStepFloor)
         }
     }
     func stop() {

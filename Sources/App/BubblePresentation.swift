@@ -79,6 +79,7 @@ enum BubblePresentation {
         // Wall clock captured by the live UI boundary; deterministic in tests.
         var now = Date.distantPast
         var readResultRetention: ReadResultRetention = .fiveSeconds
+        var unreadAutoClear: UnreadAutoClearDuration? = nil
     }
     static func hasContent(reaction: String, showChat: Bool, petID: String?, multiAgent: Bool,
                            sessions: [AgentSession], chatLine: String, settings: Configuration) -> Bool {
@@ -104,25 +105,101 @@ enum BubblePresentation {
         return (session.readAt ?? session.updatedAt).addingTimeInterval(seconds)
     }
 
+    private static func isHostWaiting(_ session: AgentSession) -> Bool {
+        guard let observation = session.aoObservation, observation.available,
+              observation.isWaiting, !observation.isExited,
+              session.aoBinding?.isCurrent == true,
+              session.aoBinding?.sessionID == observation.sessionID else { return false }
+        return true
+    }
+
+    /// Presentation-only expiry deadline for a confirmed-successful, still-unread
+    /// task bubble. Starts from the turn's actual completion timestamp; records
+    /// lacking a reliable completion time remain visible.
+    static func unreadSuccessDeadline(_ session: AgentSession,
+                                      autoClear: UnreadAutoClearDuration?) -> Date? {
+        guard let autoClear else { return nil }
+        guard session.state == .done,
+              !session.isAOPlaceholder,
+              !session.hasReadReceipt,
+              !session.isStopped,
+              !session.hasAOUnread,
+              session.hasUnread,
+              session.taskResult == .completed,
+              session.opencodeDisconnectedAt == nil,
+              session.dshDisconnectedAt == nil,
+              session.pendingApproval == nil,
+              (session.humanRequests ?? []).isEmpty,
+              session.dsh?.pending.isEmpty != false,
+              !isHostWaiting(session) else { return nil }
+        guard let completedAt = session.turnEndedAt,
+              completedAt.timeIntervalSince1970.isFinite,
+              completedAt > Date(timeIntervalSince1970: 0) else { return nil }
+        if let startedAt = session.turnStartedAt, startedAt.timeIntervalSince1970.isFinite,
+           completedAt < startedAt {
+            return nil
+        }
+        return completedAt.addingTimeInterval(autoClear.seconds)
+    }
+
+    static func isUnreadSuccessExpired(_ session: AgentSession,
+                                       autoClear: UnreadAutoClearDuration?,
+                                       now: Date) -> Bool {
+        guard let deadline = unreadSuccessDeadline(session, autoClear: autoClear) else { return false }
+        return now >= deadline
+    }
+
+    private static func hasBubbleVisibleUnread(_ session: AgentSession,
+                                               autoClear: UnreadAutoClearDuration?,
+                                               now: Date) -> Bool {
+        if session.hasAOUnread { return true }
+        guard session.hasUnread else { return false }
+        return !isUnreadSuccessExpired(session, autoClear: autoClear, now: now)
+    }
+
+    private static func hasTeamPendingAttention(_ session: AgentSession, now: Date) -> Bool {
+        if session.hasAOUnread { return true }
+        if session.pendingApproval != nil || !(session.humanRequests ?? []).isEmpty { return true }
+        if session.dsh?.pending.isEmpty == false { return true }
+        if session.state == .waiting || isHostWaiting(session) { return true }
+        if session.state == .done && session.taskResult == .failed { return true }
+        return false
+    }
+
     static func nextReadResultDeadline(_ sessions: [AgentSession], retention: ReadResultRetention, now: Date) -> Date? {
+        nextExpiryDeadline(sessions, retention: retention, unreadAutoClear: nil, now: now)
+    }
+
+    static func nextExpiryDeadline(_ sessions: [AgentSession],
+                                   retention: ReadResultRetention,
+                                   unreadAutoClear: UnreadAutoClearDuration?,
+                                   now: Date) -> Date? {
         let results = sessions.compactMap { readResultDeadline($0, retention: retention) }
+        let unreadSuccesses = sessions.compactMap { unreadSuccessDeadline($0, autoClear: unreadAutoClear) }
         let projects = Dictionary(grouping: sessions.filter {
             !$0.isCodexInternalTask && !$0.isOpencodeSubagent && !$0.isDSHBackend
                 && $0.hostTeamScope?.host == .agentOrchestrator
         }, by: { $0.hostTeamScope!.teamID })
-        let idle = projects.values.compactMap { aoProjectIdleDeadline($0, retention: retention, now: now) }
+        let idle = projects.values.compactMap {
+            aoProjectIdleDeadline($0, retention: retention, unreadAutoClear: unreadAutoClear, now: now)
+        }
         // Truly empty idle projects use a short deadline. Completed native
-        // results remain until read, then use the configured retention deadline.
-        return (results + idle).filter { $0 > now }.min()
+        // results remain until read or unread auto-clear, then use the configured deadline.
+        return (results + unreadSuccesses + idle).filter { $0 > now }.min()
     }
 
-    /// Quiet projects retire only after native results are read. Unread results
-    /// remain visible; read results follow the configured retention interval.
+    /// Quiet projects retire only after native results are read or auto-cleared.
+    /// Unread results remain visible until their configured deadline; read results
+    /// follow the configured retention interval.
     /// Polling/metadata refreshes cannot extend this activity-based deadline.
-    private static func aoProjectIdleDeadline(_ members: [AgentSession], retention: ReadResultRetention, now: Date) -> Date? {
+    private static func aoProjectIdleDeadline(_ members: [AgentSession],
+                                              retention: ReadResultRetention,
+                                              unreadAutoClear: UnreadAutoClearDuration? = nil,
+                                              now: Date) -> Date? {
         guard !members.isEmpty else { return nil }
         var lastIdle = Date.distantPast
         var delay: TimeInterval = 3
+        var minUnreadDeadline = Date.distantPast
         for member in members {
             // A terminated host has no live role. Its independently completed
             // native result is nevertheless settled history, not unknown work.
@@ -137,7 +214,7 @@ enum BubblePresentation {
                     && !host.isExited && !host.isNoSignal),
                   member.state != .working, member.state != .waiting,
                   member.pendingApproval == nil, (member.humanRequests ?? []).isEmpty,
-                  !member.hasUnread,
+                  !hasBubbleVisibleUnread(member, autoClear: unreadAutoClear, now: now),
                   !member.hasAOUnread,
                   member.taskResult == nil || member.taskResult == .completed else { return nil }
             let idleAt = max(member.turnEndedAt ?? member.stateSince, host.activityAt ?? host.updatedAt)
@@ -145,10 +222,12 @@ enum BubblePresentation {
             if member.hasReadReceipt, member.taskResult != nil {
                 guard let seconds = retention.seconds else { return nil }
                 delay = seconds
+            } else if let unreadDeadline = unreadSuccessDeadline(member, autoClear: unreadAutoClear) {
+                minUnreadDeadline = max(minUnreadDeadline, unreadDeadline)
             }
             lastIdle = max(lastIdle, max(idleAt, member.readAt ?? .distantPast))
         }
-        return lastIdle.addingTimeInterval(delay)
+        return max(lastIdle.addingTimeInterval(delay), minUnreadDeadline)
     }
 
     /// How long a member's stored `working` state still counts as live Team
@@ -249,6 +328,9 @@ enum BubblePresentation {
                 guard let deadline = readResultDeadline($0, retention: settings.readResultRetention) else { return true }
                 return settings.now < deadline
             }
+            .filter {
+                !isUnreadSuccessExpired($0, autoClear: settings.unreadAutoClear, now: settings.now)
+            }
         let shownTeams = teams.filter { session in
             guard let host = session.hostTeamScope?.host else { return false }
             switch host {
@@ -264,8 +346,10 @@ enum BubblePresentation {
     private static func leaderQualifies(_ leader: AgentSession, settings: Configuration) -> Bool {
         guard settings.minStateFilter.includes(leader.state) || leader.hasUnread || isReadResult(leader) || (leader.state == .done && leader.hasReadReceipt) else { return false }
         guard leader.agentKind != .codex || (leader.state != .done && leader.state != .idle) || leader.hasUnread || isReadResult(leader) || (leader.state == .done && leader.hasReadReceipt) else { return false }
-        guard let deadline = readResultDeadline(leader, retention: settings.readResultRetention) else { return true }
-        return settings.now < deadline
+        if let deadline = readResultDeadline(leader, retention: settings.readResultRetention),
+           settings.now >= deadline { return false }
+        if isUnreadSuccessExpired(leader, autoClear: settings.unreadAutoClear, now: settings.now) { return false }
+        return true
     }
 
     static func groups(_ sessions: [AgentSession], settings: Configuration, expanded: Bool = false) -> [GroupedSession] {
@@ -288,7 +372,8 @@ enum BubblePresentation {
         }
         for (key, members) in byTeam {
             if key.host == .agentOrchestrator,
-               let deadline = aoProjectIdleDeadline(members, retention: settings.readResultRetention, now: settings.now),
+               let deadline = aoProjectIdleDeadline(members, retention: settings.readResultRetention,
+                                                    unreadAutoClear: settings.unreadAutoClear, now: settings.now),
                settings.now >= deadline { continue }
             let lead: AgentSession?
             if key.host == .agentOrchestrator {
@@ -302,16 +387,25 @@ enum BubblePresentation {
                     return $0.id < $1.id
                 }.first
             } else { lead = members.first { $0.hostTeamScope?.role == .lead } }
-            let projectUnread = key.host == .agentOrchestrator && members.contains(where: \.hasUnread)
+            let projectUnread = key.host == .agentOrchestrator && members.contains {
+                Self.hasBubbleVisibleUnread($0, autoClear: settings.unreadAutoClear, now: settings.now)
+            }
             let membersWorking = members.contains { Self.isActiveTeamMember($0, now: settings.now) }
             let memberState = key.host == .agentOrchestrator
                 ? Self.aoMemberState(members.filter { $0.id != lead?.id }, now: settings.now) : nil
+            let hasPendingMemberReminder = members.contains {
+                $0.id != lead?.id && Self.hasTeamPendingAttention($0, now: settings.now)
+            }
             if let lead {
                 // A read/expired leader is evicted only when no verified member
                 // is still working or asking for attention: member activity
                 // keeps the Team row, but the row's state, timer and identity
-                // stay the leader's.
-                if !leaderQualifies(lead, settings: settings), !membersWorking, memberState == nil, !projectUnread { continue }
+                // stay the leader's. Unread auto-clear of the leader never
+                // swallows a pending reminder elsewhere in the Team.
+                let leadProtectedByMemberAttention = Self.isUnreadSuccessExpired(
+                    lead, autoClear: settings.unreadAutoClear, now: settings.now) && hasPendingMemberReminder
+                if !leaderQualifies(lead, settings: settings), !leadProtectedByMemberAttention,
+                   !membersWorking, memberState == nil, !projectUnread { continue }
             } else if !members.contains(where: {
                 Self.isActiveTeamMember($0, now: settings.now) || leaderQualifies($0, settings: settings)
             }), memberState == nil, !projectUnread {
@@ -325,11 +419,13 @@ enum BubblePresentation {
             let unreadResults = members.filter {
                 !$0.isAOPlaceholder && ($0.state == .done || $0.state == .idle)
                     && !$0.isStopped && $0.notificationVersion > $0.readThroughVersion
+                    && !Self.isUnreadSuccessExpired($0, autoClear: settings.unreadAutoClear, now: settings.now)
             }
             let unreadNativeResult: GroupedSession.TeamInfo.UnreadNativeResult? = unreadResults.isEmpty ? nil
                 : unreadResults.allSatisfy { $0.taskResult == .completed } ? .completed : .unknown
             let unreadMembers = key.host == .agentOrchestrator ? members.filter {
                 !$0.isAOPlaceholder && !$0.isStopped && $0.notificationVersion > $0.readThroughVersion
+                    && !Self.isUnreadSuccessExpired($0, autoClear: settings.unreadAutoClear, now: settings.now)
             } : []
             let navigationSession = unreadMembers.filter {
                 $0.aoObservationIsCurrent(at: settings.now)
@@ -650,9 +746,11 @@ enum BubblePresentation {
         var associationNotice: String? { session.isAOPlaceholder ? "关联未确认" : nil }
         var titleText: String {
             if let team { return team.name }
+            let sessionTitle = session.agentKind == .antigravity
+                ? session.title.flatMap(AntigravityMetadata.displayTitle) : session.title
             if let observation = session.aoObservation {
                 let role = observation.role == .orchestrator ? "AO Leader" : "AO Worker"
-                let body = session.title ?? observation.displayName
+                let body = sessionTitle ?? observation.displayName
                     ?? String(observation.sessionID.prefix(12))
                 let title = body.hasPrefix("AO ") ? body : role + " · " + body
                 if session.isAOPlaceholder {
@@ -660,7 +758,7 @@ enum BubblePresentation {
                 }
                 return title
             }
-            return session.title ?? (session.agentKind == .codex ? "Codex" : session.agentKind == .opencode ? "OpenCode" : session.agentKind == .dsh ? "DSH" : session.agentKind == .pi ? "Pi" : "Antigravity") + " · " + String(session.id.prefix(8))
+            return sessionTitle ?? (session.agentKind == .codex ? "Codex" : session.agentKind == .opencode ? "OpenCode" : session.agentKind == .dsh ? "DSH" : session.agentKind == .pi ? "Pi" : "Antigravity") + " · " + String(session.id.prefix(8))
         }
         func visibleTokens(_ layout: BubbleLayout) -> [BubbleTokenItem] {
             layout.tokens.filter {
@@ -949,7 +1047,9 @@ extension BubbleSettings {
               showAionUiTeams: showAionUiTeams,
               showAgentOrchestratorTeams: aoExperimentActive,
               showDSHTUI: showDSHTUI,
-              now: Date(), readResultRetention: readResultRetention)
+              now: Date(),
+              readResultRetention: readResultRetention,
+              unreadAutoClear: effectiveUnreadAutoClear)
     }
 
     /// Whether one session may drive pet speech and state under the Team rules:

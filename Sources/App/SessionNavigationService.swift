@@ -5,7 +5,7 @@ import AgentPetCore
 /// A successful deep link plus foreground activation retains existing click semantics.
 enum SessionNavigationResult {
     enum Evidence {
-        case terminalTarget, deepLinkAcceptedAndForeground, dshConfirmed(DSHObservation)
+        case terminalTarget, deepLinkAcceptedAndForeground, antigravityDesktopTarget, dshConfirmed(DSHObservation)
         case aoProject(AOProjectNavigation.Destination)
         case aoExactSession(String)
         var acknowledgesNativeSession: Bool {
@@ -21,8 +21,10 @@ enum SessionNavigationResult {
 @MainActor
 protocol SessionNavigationBackend: AnyObject {
     func dshBinding(_ session: AgentSession) async -> DSHAntigravityBinding.Lookup
+    func openAntigravityDesktop(_ session: AgentSession, validate: @escaping @MainActor () -> Bool) async -> AntigravityDesktopNavigation.Outcome
     func openAOProject(_ target: AOProjectNavigation.Target, validate: @escaping @MainActor () -> Bool) async -> AOProjectNavigation.Outcome
     func association(_ session: AgentSession) async -> AionUiMetadata.Lookup
+    func codexMetadata(_ session: AgentSession) async -> CodexMetadata.Record?
     func selectOpencode(_ session: AgentSession) async -> OpencodeTUINavigation.Result
     func focusTerminal(_ session: AgentSession) async -> TerminalFocus.Result
     func open(_ url: URL, bundleID: String) async -> Bool
@@ -38,6 +40,8 @@ extension SessionNavigationBackend {
         .failed("AO 项目导航不可用；未标记已读")
     }
     func dshBinding(_ session: AgentSession) async -> DSHAntigravityBinding.Lookup { .notFound }
+    func openAntigravityDesktop(_ session: AgentSession, validate: @escaping @MainActor () -> Bool) async -> AntigravityDesktopNavigation.Outcome { .unavailable }
+    func codexMetadata(_ session: AgentSession) async -> CodexMetadata.Record? { nil }
 }
 
 @MainActor
@@ -53,8 +57,16 @@ final class SystemSessionNavigationBackend: SessionNavigationBackend {
     func dshBinding(_ session: AgentSession) async -> DSHAntigravityBinding.Lookup {
         await Task.detached(priority: .userInitiated) { DSHAntigravityBinding.read(sessionID: session.id) }.value
     }
+    func openAntigravityDesktop(_ session: AgentSession, validate: @escaping @MainActor () -> Bool) async -> AntigravityDesktopNavigation.Outcome {
+        await AntigravityDesktopNavigation.open(sessionID: session.id, validate: validate)
+    }
     func association(_ session: AgentSession) async -> AionUiMetadata.Lookup {
         await Task.detached(priority: .userInitiated) { AionUiHostAdapter().association(for: session) }.value
+    }
+    func codexMetadata(_ session: AgentSession) async -> CodexMetadata.Record? {
+        await Task.detached(priority: .userInitiated) {
+            CodexMetadata.read(sessionID: session.id, home: session.codexHome ?? CodexMetadata.defaultHome)
+        }.value
     }
     func selectOpencode(_ session: AgentSession) async -> OpencodeTUINavigation.Result {
         await Task.detached(priority: .userInitiated) {
@@ -256,8 +268,36 @@ final class SessionNavigationService {
             case .unavailable: return .failed("无法读取 DSH agy 会话关联，请重试")
             case .notFound: break
             }
+            if clicked.terminalProgram == nil, !clicked.isDSHBackend {
+                let outcome = await backend.openAntigravityDesktop(clicked) { [weak self] in
+                    self?.valid(clicked, token) == true
+                }
+                guard valid(clicked, token) else { return .superseded }
+                switch outcome {
+                case .opened: return .opened(.antigravityDesktopTarget)
+                case .unavailable: break
+                case .accessibilityRequired:
+                    return .failed(NSLocalizedString("navigation.agy.desktop.accessibility", comment: ""))
+                case .unconfirmed:
+                    return .failed(NSLocalizedString("navigation.agy.desktop.unconfirmed", comment: ""))
+                case .superseded: return .superseded
+                }
+            }
         }
-        if clicked.agentKind == .codex && clicked.codexDesktop {
+        if clicked.agentKind == .codex, let target = session(clicked.id) {
+            // A desktop handoff can happen after the last Hook refreshed the row.
+            let metadata = await backend.codexMetadata(target)
+            guard valid(clicked, token), let current = session(clicked.id),
+                  current.codexHome == target.codexHome else { return .superseded }
+            if !(metadata?.isDesktop ?? current.codexDesktop) {
+                guard metadata?.desktopFallback == true else { return await focusTerminal(current) }
+                if TerminalFocus.hasExactTarget(program: current.terminalProgram, tty: current.terminalTTY,
+                                                focusURL: current.terminalFocusURL) {
+                    let focused = await backend.focusTerminal(current)
+                    guard valid(clicked, token), session(clicked.id)?.codexHome == current.codexHome else { return .superseded }
+                    if focused == .openedTarget { return .opened(.terminalTarget) }
+                }
+            }
             guard let url = CodexMetadata.threadURL(sessionID: clicked.id) else { return .failed("无法打开会话，请重试") }
             return await openLink(url, bundleID: "com.openai.codex", clicked: clicked, token: token,
                 failure: "无法打开会话，请重试", background: "已请求打开会话；客户端尚未切到前台，请重试")
@@ -278,7 +318,10 @@ final class SessionNavigationService {
             let focused = await backend.focusTerminal(target)
             return focused == .openedTarget ? .opened(.terminalTarget) : .failed("会话已选择；无法定位对应终端标签页")
         }
-        switch await backend.focusTerminal(clicked) {
+        return await focusTerminal(clicked)
+    }
+    private func focusTerminal(_ target: AgentSession) async -> SessionNavigationResult {
+        switch await backend.focusTerminal(target) {
         case .openedTarget: return .opened(.terminalTarget)
         case .activatedApplication: return .failed("已打开终端；无法定位对应会话")
         case .failed: return .failed("无法打开对应会话，请重试")

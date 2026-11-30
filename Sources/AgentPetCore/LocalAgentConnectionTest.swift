@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Darwin
 
 public struct LocalAgentConnectionResult: Equatable, Sendable {
@@ -36,9 +37,8 @@ public struct LocalAgentConnectionTest: Sendable {
         func result(_ status: LocalAgentConnectionResult.Status, _ message: String, _ evidence: String = "") -> LocalAgentConnectionResult {
             .init(status: status, message: message, evidence: evidence)
         }
-        if kind == .antigravity { return result(.unsupported, "connection.agyUnsupported") }
         if kind == .dsh { return result(.unsupported, "dsh.test.desktopRequired") }
-        guard [.codex, .opencode, .pi].contains(kind) else { return result(.unsupported, "connection.unmaintained") }
+        guard [.codex, .antigravity, .opencode, .pi].contains(kind) else { return result(.unsupported, "connection.unmaintained") }
         let command = kind == .antigravity ? "agy" : kind.rawValue
         guard let executable = executableOverrides[kind] ?? find(command) else { return result(.failed, "connection.missingCLI") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ap-connect-" + UUID().uuidString)
@@ -46,7 +46,7 @@ public struct LocalAgentConnectionTest: Sendable {
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: root) }
-            let env = try isolatedEnvironment(root)
+            var env = try isolatedEnvironment(root)
             var args: [String]
             var request: [String: Any]?
             var protocolName: String
@@ -62,6 +62,17 @@ public struct LocalAgentConnectionTest: Sendable {
                 args = ["--mode", "rpc", "--no-session", "--offline", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-tools"]
                 request = ["id": requestID, "type": "get_state"]
                 protocolName = "RPC get_state"
+            case .antigravity:
+                // agy is a Go binary and also checks the POSIX home directory.
+                env["HOME"] = root.path
+                let bytes = try ConnectionTestProcess.exchange(executable, ["--version"], env, root, deadline, cancellation)
+                version = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard Self.supportsAgyACP(version) else { return result(.unsupported, "connection.agyUnsupported") }
+                args = ["acp", "--stdio", "--disable-telemetry", "--include-default-customizations=false",
+                        "--gemini-dir", root.appendingPathComponent(".gemini").path,
+                        "--log-file", root.appendingPathComponent("agy-acp.log").path]
+                request = Self.initialize(requestID)
+                protocolName = "ACP initialize"
             case .opencode:
                 let bytes = try ConnectionTestProcess.exchange(executable, ["--version"], env, root, deadline, cancellation)
                 let detected = try OpencodeVersion(output: String(decoding: bytes, as: UTF8.self), executable: executable)
@@ -93,8 +104,12 @@ public struct LocalAgentConnectionTest: Sendable {
                               object["success"] as? Bool == true, let data = object["data"] as? [String: Any] else { return false }
                         return data["isStreaming"] as? Bool == false && data["messageCount"] as? Int == 0
                     }
-                    guard let data = object["result"] as? [String: Any] else { return false }
-                    return data["protocolVersion"] as? Int == 1 && (data["agentInfo"] as? [String: Any])?["name"] as? String != nil
+                    guard let data = object["result"] as? [String: Any], let protocolVersion = data["protocolVersion"] as? NSNumber,
+                          protocolVersion == 1,
+                          let name = (data["agentInfo"] as? [String: Any])?["name"] as? String else { return false }
+                    return kind != .antigravity || (object["jsonrpc"] as? String == "2.0"
+                        && CFGetTypeID(protocolVersion) != CFBooleanGetTypeID()
+                        && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 })
             guard !response.isEmpty else { throw ConnectionTestProcess.Failure("connection.invalidResponse") }
             if cancellation.isCancelled { return result(.cancelled, "connection.cancelled") }
@@ -118,6 +133,15 @@ public struct LocalAgentConnectionTest: Sendable {
 
     private static func initialize(_ id: String) -> [String: Any] {
         ["jsonrpc": "2.0", "id": id, "method": "initialize", "params": ["protocolVersion": 1, "clientCapabilities": [:], "clientInfo": ["name": "agentpet_connection_test", "version": "1"]]]
+    }
+
+    private static func supportsAgyACP(_ version: String) -> Bool {
+        // The public ACP subcommand first shipped in agy 1.5.0.
+        let pattern = #"^[0-9]+\.[0-9]+\.[0-9]+(?:\+[A-Za-z0-9.-]+)?$"#
+        guard version.range(of: pattern, options: .regularExpression) != nil else { return false }
+        let parts = version.split(separator: ".", maxSplits: 2)
+        guard let major = Int(parts[0]), let minor = Int(parts[1]) else { return false }
+        return major > 1 || (major == 1 && minor >= 5)
     }
 
     private func isolatedEnvironment(_ root: URL) throws -> [String: String] {

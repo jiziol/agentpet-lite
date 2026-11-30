@@ -623,14 +623,14 @@
 "connection.authentication" = "Giao diện yêu cầu xác thực. Đăng nhập bằng ứng dụng; Test không sao chép thông tin xác thực hay đổi quyền.";
 "connection.versionUnsupported" = "Phiên bản OpenCode không hỗ trợ. Dùng V1 ≥1.18.34 hoặc V2 ≥2.0.29 rồi thử lại.";
 "connection.outputLimit" = "Đầu ra vượt giới hạn. Tiến trình tạm đã dừng.";
-"connection.agyUnsupported" = "agy CLI chưa có bắt tay cục bộ công khai đã xác minh mà không chạy lời nhắc. Không báo kết nối thành công. Kiểm tra Hook khi dùng bình thường.";
+"connection.agyUnsupported" = "Test agy cần phiên bản ổn định được nhận diện, từ 1.5.0 trở lên. Hãy kiểm tra phiên bản CLI đã cài rồi thử lại.";
 "connection.unmaintained" = "Mục tương thích này không được bổ sung Test kết nối. Không khởi động tiến trình.";
 "connection.scope" = "Chỉ kiểm tra giao diện cục bộ tạm. Không xác minh mô hình, Hook, bong bóng, vòng đời tác vụ hay điều hướng; cấu hình không đổi.";
 "connection.scope.codex" = "Codex: app-server stdio cách ly initialize → initialized; không tạo thread hay turn. Không cần đăng nhập mô hình.";
 "connection.scope.opencode" = "OpenCode: V2 dùng api --standalone GET /api/info và xác thực riêng; V1 dùng ACP initialize. Không mở dịch vụ chung hay phiên.";
 "connection.scope.pi" = "Pi: RPC get_state ngoại tuyến, không lưu phiên, không tải công cụ, MCP hay tiện ích. Không kiểm tra xác thực mô hình.";
 "connection.scope.dsh" = "Kiểm tra chỉ đọc tích hợp DSH desktop đang dùng. Không cài plugin, gọi mô hình, đổi cấu hình, điều hướng hay đánh dấu đã đọc.";
-"connection.scope.antigravity" = "Test không gửi prompt hay khởi động Remote Control.";
+"connection.scope.antigravity" = "Kiểm tra bắt tay ACP cục bộ trong thư mục tạm. Xác thực tài khoản, tải hook, truy cập mô hình và điều hướng phiên cần kiểm tra riêng.";
 "connection.scope.claude" = "Cài đặt và gỡ bỏ hiện có vẫn theo chính sách tương thích.";
 "integration.install" = "Install chỉ đăng ký AgentPet Lite; Remove chỉ xóa đăng ký AgentPet Lite được nhận diện, giữ ứng dụng, cấu hình chung và dữ liệu.";
 "integration.stale" = "Đăng ký AgentPet Lite cũ cần cập nhật. “Đã cấu hình” chỉ nghĩa là đăng ký tồn tại. Remove an toàn rồi Install; vẫn kiểm tra quyền sở hữu và sao lưu.";
@@ -905,6 +905,8 @@
 "usage.zeroDay" = "Đã ghi nhận đầy đủ; mức sử dụng ngày này được xác nhận là 0.";
 
 /* OpenCode session navigation capability */
+"navigation.agy.desktop.accessibility" = "Cho phép AgentPet Lite trong mục Trợ năng của macOS để mở phiên Antigravity trên máy tính.";
+"navigation.agy.desktop.unconfirmed" = "Không thể xác nhận cuộc trò chuyện Antigravity đã mở. Hãy thử lại.";
 "navigation.opencode.unsupported" = "Điều hướng OpenCode V2 cần ≥2.2.2 và TUI plugin. Update tích hợp, reload sau tác vụ rồi mở lại TUI.";
 "navigation.opencode.failed" = "Không thể chuyển đến phiên OpenCode; hãy chuyển phiên trong ứng dụng gốc.";
 
@@ -931,3 +933,12 @@
 "ao.attention.historyHint" = "Đây là lời nhắc đã lưu, không phải trạng thái hiện tại. Xem trạng thái tác vụ ở trên.";
 "ao.attention.acknowledge" = "Đã biết";
 "ao.attention.acknowledgeHint" = "Chỉ ẩn lời nhắc này. Không phê duyệt thao tác hoặc đánh dấu phản hồi đã đọc.";
+
+/* Unread task bubble auto-clear */
+"Auto-clear unread tasks" = "Tự động dọn tác vụ chưa đọc";
+"Auto-clear after" = "Tự động dọn sau";
+"15 minutes" = "15 phút";
+"30 minutes" = "30 phút";
+"1 hour" = "1 giờ";
+"3 hours" = "3 giờ";
+"Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list." = "Chỉ ẩn các tác vụ đã xác nhận hoàn thành và chưa đọc khỏi bong bóng trên màn hình. Phiên làm việc và trạng thái chưa đọc vẫn giữ trong danh sách trên thanh menu.";

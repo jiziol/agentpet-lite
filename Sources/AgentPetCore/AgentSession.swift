@@ -325,11 +325,25 @@ public struct AgentSession: Codable, Identifiable, Sendable, Equatable {
         get { antigravityContext.antigravityFromDSH }
         set { antigravityContext.antigravityFromDSH = newValue }
     }
+    public var antigravityDesktop: Bool? {
+        get { antigravityContext.antigravityDesktop }
+        set { antigravityContext.antigravityDesktop = newValue }
+    }
     public var isDSHBackend: Bool { agentKind == .antigravity && antigravityFromDSH == true }
 
     public var antigravityEventAt: Date? {
         get { antigravityContext.antigravityEventAt }
         set { antigravityContext.antigravityEventAt = newValue }
+    }
+    /// Last accepted native `PreInvocation.invocationNum` for replay fencing.
+    public var antigravityInvocationNum: Int? {
+        get { antigravityContext.antigravityInvocationNum }
+        set { antigravityContext.antigravityInvocationNum = newValue }
+    }
+    /// High-water `PreInvocation.initialNumSteps` for replay vs resume fencing.
+    public var antigravityInitialNumSteps: Int? {
+        get { antigravityContext.antigravityInitialNumSteps }
+        set { antigravityContext.antigravityInitialNumSteps = newValue }
     }
     /// Optional native step boundary, independent of Hook delivery latency.
     public var antigravityStepFloor: Int? {

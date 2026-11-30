@@ -637,14 +637,14 @@
 "connection.authentication" = "The interface requires authentication. Use the client’s normal sign-in flow. Test does not copy credentials or change permissions.";
 "connection.versionUnsupported" = "This OpenCode version is unsupported. Use V1 ≥1.18.34 or V2 ≥2.0.29, then retry.";
 "connection.outputLimit" = "Interface output exceeded the limit. The temporary process was stopped.";
-"connection.agyUnsupported" = "This agy CLI has no verified public local handshake without running a prompt. No connection success is claimed. Use normal client activity to verify hooks.";
+"connection.agyUnsupported" = "agy Test requires a recognized stable release, version 1.5.0 or later. Check the installed CLI version and retry.";
 "connection.unmaintained" = "This compatibility entry is not maintained for new connection tests. No client process was started.";
 "connection.scope" = "Tests only this temporary local interface. It does not verify model access, hooks, bubbles, task lifecycle or navigation; configuration state is unchanged.";
 "connection.scope.codex" = "Codex: isolated app-server stdio initialize → initialized; no thread or turn. No provider sign-in is needed for this handshake.";
 "connection.scope.opencode" = "OpenCode: V2 uses api --standalone GET /api/info with native private-server authentication; V1 uses ACP initialize. No shared service or session is opened.";
 "connection.scope.pi" = "Pi: offline RPC get_state, no saved session, tools, MCP or extensions. Provider credentials are not tested.";
 "connection.scope.dsh" = "Read-only check of your everyday DSH desktop integration. Does not install plugins, start model conversations, change configuration, navigate or mark messages read.";
-"connection.scope.antigravity" = "No prompt or Remote Control daemon is started by this test.";
+"connection.scope.antigravity" = "Checks the local ACP handshake in a temporary directory. Account authentication, hook loading, model access, and session navigation require separate checks.";
 "connection.scope.claude" = "Existing install and removal remain available within the compatibility policy.";
 "integration.install" = "Install registers only AgentPet Lite. Remove deletes only recognized AgentPet Lite registrations, preserving the client, shared configuration and user data.";
 "integration.stale" = "An older AgentPet Lite registration needs updating. “Configured” means a registration exists. Safely Remove, then Install; ownership checks and backups still apply. Resolve conflicts before retrying.";
@@ -919,6 +919,8 @@
 "usage.zeroDay" = "Coverage is complete; this day’s usage is confirmed as 0.";
 
 /* OpenCode session navigation capability */
+"navigation.agy.desktop.accessibility" = "Allow AgentPet Lite in macOS Accessibility to open Antigravity desktop conversations.";
+"navigation.agy.desktop.unconfirmed" = "Could not confirm that the requested Antigravity conversation opened. Try again.";
 "navigation.opencode.unsupported" = "OpenCode V2 navigation requires ≥2.2.2 and the TUI plugin. Update the integration, reload after work finishes, and reopen the TUI.";
 "navigation.opencode.failed" = "OpenCode session navigation did not succeed; switch sessions in the original client.";
 
@@ -945,3 +947,12 @@
 "ao.attention.historyHint" = "This is a saved waiting reminder, not the current session status. See the task status above.";
 "ao.attention.acknowledge" = "Dismiss";
 "ao.attention.acknowledgeHint" = "Dismiss only this reminder. This does not approve an action or mark session replies as read.";
+
+/* Unread task bubble auto-clear */
+"Auto-clear unread tasks" = "Auto-clear unread tasks";
+"Auto-clear after" = "Auto-clear after";
+"15 minutes" = "15 minutes";
+"30 minutes" = "30 minutes";
+"1 hour" = "1 hour";
+"3 hours" = "3 hours";
+"Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list." = "Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list.";

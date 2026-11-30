@@ -40,12 +40,16 @@ public final class AntigravitySpeechWatcher: @unchecked Sendable {
             guard let self else { return }
             let id = boundary.sessionID
             if let watch = self.watches[id] {
-                guard watch.path == path else { return }
-                if watch.boundary != boundary {
-                    watch.boundary = boundary
-                    self.schedule(id, watch)
+                if watch.path == path {
+                    if watch.boundary != boundary {
+                        watch.boundary = boundary
+                        self.schedule(id, watch)
+                    }
+                    return
                 }
-                return
+                watch.work?.cancel()
+                watch.sources.values.forEach { $0.cancel() }
+                self.watches.removeValue(forKey: id)
             }
             guard self.watches.count < 64 else { return }
             let watch = Watch(path: path, boundary: boundary)
@@ -63,7 +67,7 @@ public final class AntigravitySpeechWatcher: @unchecked Sendable {
     private func attach(_ id: String, _ watch: Watch) {
         let directory = (watch.path as NSString).deletingLastPathComponent
         let transcriptPaths = watch.transcriptPath.map { [(($0 as NSString).deletingLastPathComponent), $0] } ?? []
-        for path in [directory, watch.path] + transcriptPaths where watch.sources[path] == nil {
+        for path in [directory, watch.path, watch.path + "-wal"] + transcriptPaths where watch.sources[path] == nil {
             watch.sources[path] = source(path) { [weak self, weak watch] in
                 guard let self, let watch, self.watches[id] === watch else { return }
                 if !(watch.sources[path]?.data.intersection([.delete, .rename]).isEmpty ?? true) {

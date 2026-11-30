@@ -723,7 +723,7 @@ final class PetController: ObservableObject {
             count: lineCount,
             chatLine: resolvedLine, animationContext: animationContext, quotaText: quotaLine, speechRows: speechRows,
             idleText: showIdleMessage && (spec.mood == .idle || spec.mood == .sleepy)
-                && BubblePresentation.visible(groupSessions, settings: BubbleSettings.shared.presentationConfiguration).isEmpty
+                && BubblePresentation.groups(groupSessions, settings: BubbleSettings.shared.presentationConfiguration).isEmpty
                 && speechRows.isEmpty && quotaLine.isEmpty ? resolvedLine : ""
         )
     }

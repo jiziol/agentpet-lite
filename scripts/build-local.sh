@@ -5,14 +5,19 @@ ROOT="$PWD"
 # Internal baseline until the first public version is chosen.
 CACHE="${AGENTPET_BUILD_CACHE:-$HOME/Library/Caches/agentpet-lite-build}"
 APP_NAME="${AGENTPET_APP_NAME:-AgentPet Local}"
+LITE_SIGNER="${AGENTPET_LITE_SIGNER:-}"
 case "$APP_NAME" in
   'AgentPet Lite'|'AgentPet Local') ;;
   *) echo 'AGENTPET_APP_NAME must be AgentPet Lite or AgentPet Local' >&2; exit 2 ;;
 esac
+if [[ -n "$LITE_SIGNER" && ( "$APP_NAME" != 'AgentPet Lite' || "$LITE_SIGNER" != /* || ! -x "$LITE_SIGNER" ) ]]; then
+  echo 'AGENTPET_LITE_SIGNER must be an absolute executable path for a Lite build.' >&2
+  exit 2
+fi
 if [[ "$APP_NAME" == 'AgentPet Lite' ]]; then
   BUNDLE_ID='io.github.jiziol.agentpet-lite'
-  APP_VERSION='1.0.1'
-  BUILD_VERSION='1.0.1'
+  APP_VERSION='1.0.2'
+  BUILD_VERSION='1.0.2'
 else
   BUNDLE_ID='local.acerz.agentpet'
   APP_VERSION='1.17.1-local.209'
@@ -76,6 +81,9 @@ cp LICENSE "$APP/Contents/Resources/Licenses/AgentPet-MIT.txt"
 cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/Licenses/"
 cp third-party-licenses/* "$APP/Contents/Resources/Licenses/"
 codesign --force --deep --sign - "$APP"
+if [[ -n "$LITE_SIGNER" ]]; then
+  "$LITE_SIGNER" "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 if [[ -e "$OUTPUT_APP" && ! -d "$OUTPUT_APP" || -L "$OUTPUT_APP" ]]; then
   echo 'Refusing to replace an unexpected build output.' >&2; exit 1

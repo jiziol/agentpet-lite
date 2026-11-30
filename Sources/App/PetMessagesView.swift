@@ -19,18 +19,19 @@ struct PetMessagesView: View {
     @ObservedObject private var bubbleSettings = BubbleSettings.shared
 
     static func hasContent(_ model: PetWindowModel) -> Bool {
-        model.petID != nil && !BubblePresentation.visible(model.sessions,
+        model.petID != nil && !BubblePresentation.groups(model.sessions,
             settings: BubbleSettings.shared.presentationConfiguration).isEmpty
     }
 
     var body: some View {
         VStack(spacing: 2) {
             if model.petID != nil {
-                // Gate on the sessions the bubble will actually show: if the
-                // state/kind filters hide all of them, drawing AgentBubble
-                // would leave an empty (off-centre, contentless) bubble.
+                // Gate on the rows the bubble will actually render: if the
+                // state/kind/expiry filters hide all of them (including Teams),
+                // drawing AgentBubble would leave an empty bubble.
                 if bubbleSettings.structuredTasksEnabled
-                    && !AgentBubble.visible(model.sessions, settings: bubbleSettings).isEmpty {
+                    && !BubblePresentation.groups(model.sessions,
+                                                  settings: bubbleSettings.presentationConfiguration).isEmpty {
                     alignedToPet(AgentBubble(sessions: model.sessions, expanded: expanded,
                                             usesExternalScrollViewport: true,
                                             interactionOverride: interactionOverride))

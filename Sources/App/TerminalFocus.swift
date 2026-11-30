@@ -26,6 +26,14 @@ enum TerminalFocus {
 
     enum Result: Sendable { case openedTarget, activatedApplication, failed }
 
+    static func hasExactTarget(program: String?, tty: String?, focusURL: String?) -> Bool {
+        switch program {
+        case "Apple_Terminal", "iTerm.app": return validTTY(tty)
+        case "WarpTerminal": return warpURL(focusURL) != nil
+        default: return false
+        }
+    }
+
     static func focus(program: String?, tty: String?, focusURL: String? = nil,
                       completion: @escaping @Sendable (Result) -> Void) {
         guard let program else { completion(.failed); return }
@@ -36,7 +44,7 @@ enum TerminalFocus {
             case "iTerm.app" where validTTY(tty):
                 completion(runScript(iTermScript(tty: tty!)) == "matched" ? .openedTarget : .failed)
             default:
-                if program == "WarpTerminal", let focusURL, let url = URL(string: focusURL), url.scheme == "warp" {
+                if program == "WarpTerminal", let url = warpURL(focusURL) {
                     DispatchQueue.main.async {
                         completion(NSWorkspace.shared.open(url) ? .openedTarget : .failed)
                     }
@@ -49,6 +57,11 @@ enum TerminalFocus {
 
     private static func validTTY(_ tty: String?) -> Bool {
         TerminalInfo.concreteTTY(tty) != nil
+    }
+
+    private static func warpURL(_ focusURL: String?) -> URL? {
+        guard let focusURL, let url = URL(string: focusURL), url.scheme == "warp" else { return nil }
+        return url
     }
 
     private static func appleTerminalScript(tty: String) -> String {

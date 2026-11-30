@@ -44,6 +44,10 @@ def package():
     if info.get("CFBundleIdentifier") != BUNDLE or not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("Expected the formal Lite bundle and a stable version")
     run("codesign", "--verify", "--deep", "--strict", str(APP))
+    details = subprocess.run(["codesign", "-d", "--verbose=2", str(APP)],
+                             check=True, capture_output=True, text=True).stderr
+    if "Signature=adhoc" not in details.splitlines():
+        raise ValueError("Build the public ad-hoc Lite bundle before packaging. Clear AGENTPET_LITE_SIGNER.")
     binary = APP / "Contents/MacOS" / info["CFBundleExecutable"]
     if run("lipo", "-archs", str(binary)).decode().strip() != "arm64":
         raise ValueError("This packaging target requires an arm64 app")

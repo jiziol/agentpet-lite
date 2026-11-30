@@ -8,6 +8,7 @@ public enum AntigravityHumanInput {
         public let identity: String
         public let lastStepIndex: Int
         public let timestamp: Date
+        public var turnResult: CodexTurnResult = .cancelled
         /// The Hook revision observed with this snapshot, checked again by the
         /// main actor before applying a queued callback.
         public var expectedHookAt: Date? = nil
@@ -101,31 +102,39 @@ public enum AntigravityHumanInput {
         return Step(index: index, status: status, identity: identity, round: round, kind: kind)
     }
 
+    public static var cliHome: String { NSHomeDirectory() + "/.gemini/antigravity-cli" }
+    public static var desktopHome: String { NSHomeDirectory() + "/.gemini/antigravity" }
+
     public static func databasePath(sessionID: String, home: String = NSHomeDirectory() + "/.gemini/antigravity-cli") -> String? {
         guard UUID(uuidString: sessionID) != nil else { return nil }
         return home + "/conversations/" + sessionID + ".db"
     }
 
-    /// Immutable read mode makes no journal/lock files. It is used only for a
-    /// stable delete-journal snapshot: active journals/WAL and concurrent writes
-    /// reject the observation, leaving the previous state unchanged.
+    public static func databasePath(sessionID: String, desktop: Bool,
+                                    cliHome: String = AntigravityHumanInput.cliHome,
+                                    desktopHome: String = AntigravityHumanInput.desktopHome) -> String? {
+        databasePath(sessionID: sessionID, home: desktop ? desktopHome : cliHome)
+    }
+
+    public static func databasePath(for session: AgentSession,
+                                    cliHome: String = AntigravityHumanInput.cliHome,
+                                    desktopHome: String = AntigravityHumanInput.desktopHome) -> String? {
+        guard session.agentKind == .antigravity else { return nil }
+        return databasePath(sessionID: session.id, desktop: session.antigravityDesktop == true,
+                            cliHome: cliHome, desktopHome: desktopHome)
+    }
+
     public static func read(path: String, trackedIndices: Set<Int> = []) -> [Step]? {
         readSnapshot(path: path, trackedIndices: trackedIndices)?.steps
     }
 
     public static func readSnapshot(path: String, trackedIndices: Set<Int> = []) -> Snapshot? {
-        let fm = FileManager.default
-        guard let before = try? fm.attributesOfItem(atPath: path),
-              let size = before[.size] as? NSNumber, size.int64Value <= 67_108_864,
-              !fm.fileExists(atPath: path + "-journal"), !fm.fileExists(atPath: path + "-wal") else { return nil }
-        var components = URLComponents(url: URL(fileURLWithPath: path), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "mode", value: "ro"), URLQueryItem(name: "immutable", value: "1")]
-        var db: OpaquePointer?
-        guard let uri = components.string,
-              sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }; return nil
+        AntigravityInputDatabase.read(path) { db in
+            decodeSnapshot(db: db, trackedIndices: trackedIndices)
         }
-        defer { sqlite3_close(db) }
+    }
+
+    private static func decodeSnapshot(db: OpaquePointer?, trackedIndices: Set<Int>) -> Snapshot? {
         let indices = trackedIndices.filter { $0 >= 0 }.sorted().prefix(64).map(String.init).joined(separator: ",")
         let tracked = indices.isEmpty ? "" : " OR idx IN (\(indices))"
         let sql = "SELECT idx, step_type, status, metadata, step_payload FROM steps WHERE (status IN (2,9)\(tracked)) AND length(metadata) <= 1048576 AND length(step_payload) <= 1048576 ORDER BY idx DESC LIMIT 256"
@@ -149,11 +158,6 @@ public enum AntigravityHumanInput {
         } while code == SQLITE_ROW
         guard code == SQLITE_DONE else { return nil }
         let cancellation = readCancellation(db: db, total: &total)
-        guard let after = try? fm.attributesOfItem(atPath: path),
-              before[.modificationDate] as? Date == after[.modificationDate] as? Date,
-              before[.size] as? NSNumber == after[.size] as? NSNumber,
-              before[.systemFileNumber] as? NSNumber == after[.systemFileNumber] as? NSNumber,
-              !fm.fileExists(atPath: path + "-journal"), !fm.fileExists(atPath: path + "-wal") else { return nil }
         return Snapshot(steps: result, cancellation: cancellation)
     }
 
@@ -169,7 +173,8 @@ public enum AntigravityHumanInput {
             return Data(bytes: bytes, count: count)
         }
         guard sqlite3_step(statement) == SQLITE_ROW, let data = blob(statement, 0), let execution = fields(data),
-              execution.first(where: { $0.number == 1 })?.integer == 2,
+              let rawReason = execution.first(where: { $0.number == 1 })?.integer,
+              let turnResult: CodexTurnResult = (rawReason == 2 ? .cancelled : ([1, 3, 6, 11].contains(rawReason) ? .failed : nil)),
               let identityBytes = execution.first(where: { $0.number == 9 })?.bytes,
               let identity = String(data: identityBytes, encoding: .utf8), HumanIntervention.validID(identity), identity.utf8.count <= 160 else { return nil }
         // Proto3 omits scalar zero; an abort at the first step is still valid.
@@ -189,7 +194,7 @@ public enum AntigravityHumanInput {
             return Date(timeIntervalSince1970: Double(seconds) + Double(nanos) / 1_000_000_000)
         }
         guard let at = [timestamp(1), timestamp(8)].compactMap({ $0 }).max() else { return nil }
-        return Cancellation(identity: identity, lastStepIndex: Int(last), timestamp: at)
+        return Cancellation(identity: identity, lastStepIndex: Int(last), timestamp: at, turnResult: turnResult)
     }
 
     public static func index(requestID: String) -> Int? {
@@ -203,18 +208,24 @@ public enum AntigravityHumanInput {
 public final class AntigravityHumanInputWatcher: @unchecked Sendable {
     private final class Watch: @unchecked Sendable {
         let path: String
-        var source: DispatchSourceFileSystemObject?
+        var fileSources: [String: DispatchSourceFileSystemObject] = [:]
         var directorySource: DispatchSourceFileSystemObject?
         var scheduledRead: DispatchWorkItem?
         var scheduledRetry = false
         var readGeneration = 0
-        var lastStamp: String?
+        var lastStamp: AntigravityInputDatabase.Revision?
         var pending: [HumanRequest]
         var lastCancellation: AntigravityHumanInput.Cancellation?
         var latestHookAt: Date?
         var stepFloor: Int?
         var retries = 0
         init(path: String, pending: [HumanRequest]) { self.path = path; self.pending = pending }
+
+        func stop() {
+            scheduledRead?.cancel()
+            fileSources.values.forEach { $0.cancel() }
+            directorySource?.cancel()
+        }
     }
     private let queue = DispatchQueue(label: "agentpet.antigravity-input", qos: .utility)
     private var watches: [String: Watch] = [:]
@@ -228,12 +239,15 @@ public final class AntigravityHumanInputWatcher: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             if let watch = self.watches[sessionID] {
-                if watch.latestHookAt != latestHookAt || watch.stepFloor != stepFloor {
-                    watch.latestHookAt = latestHookAt; watch.stepFloor = stepFloor
-                    watch.lastStamp = nil; watch.lastCancellation = nil
-                    self.schedule(sessionID, watch)
+                if watch.path == path {
+                    if watch.latestHookAt != latestHookAt || watch.stepFloor != stepFloor {
+                        watch.latestHookAt = latestHookAt; watch.stepFloor = stepFloor
+                        watch.lastStamp = nil; watch.lastCancellation = nil
+                        self.schedule(sessionID, watch)
+                    }
+                    return
                 }
-                return
+                self.watches.removeValue(forKey: sessionID)?.stop()
             }
             guard self.watches.count < 64 else { return }
             let watch = Watch(path: path, pending: pending.filter { AntigravityHumanInput.index(requestID: $0.id) != nil })
@@ -252,15 +266,21 @@ public final class AntigravityHumanInputWatcher: @unchecked Sendable {
         }
     }
     private func attach(_ id: String, _ watch: Watch) {
-        guard watch.source == nil else { return }
-        let fd = open(watch.path, O_EVTONLY); guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .rename, .delete], queue: queue)
-        watch.source = source; source.setCancelHandler { close(fd) }
-        source.setEventHandler { [weak self, weak watch] in
-            guard let self, let watch else { return }
-            if !(watch.source?.data.intersection([.rename, .delete]).isEmpty ?? true) { watch.source?.cancel(); watch.source = nil }
-            self.schedule(id, watch)
-        }; source.resume()
+        for path in [watch.path, watch.path + "-wal"] where watch.fileSources[path] == nil {
+            let fd = open(path, O_EVTONLY | O_NOFOLLOW)
+            guard fd >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .rename, .delete], queue: queue)
+            watch.fileSources[path] = source
+            source.setCancelHandler { close(fd) }
+            source.setEventHandler { [weak self, weak watch] in
+                guard let self, let watch, let attached = watch.fileSources[path] else { return }
+                if !attached.data.intersection([.rename, .delete]).isEmpty {
+                    watch.fileSources.removeValue(forKey: path)?.cancel()
+                }
+                self.schedule(id, watch)
+            }
+            source.resume()
+        }
     }
     private func schedule(_ id: String, _ watch: Watch, retryDelay: TimeInterval? = nil) {
         if retryDelay == nil {
@@ -277,14 +297,10 @@ public final class AntigravityHumanInputWatcher: @unchecked Sendable {
             guard let self, let watch, self.watches[id] === watch,
                   watch.readGeneration == generation else { return }
             watch.scheduledRead = nil; self.attach(id, watch)
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: watch.path),
-                  let modified = attrs[.modificationDate] as? Date,
-                  let size = attrs[.size] as? NSNumber, let inode = attrs[.systemFileNumber] as? NSNumber else { return }
-            let stamp = "\(inode):\(size):\(modified.timeIntervalSince1970)"
-            guard stamp != watch.lastStamp else { return }
+            guard let stamp = AntigravityInputDatabase.revision(watch.path), stamp != watch.lastStamp else { return }
             guard let snapshot = AntigravityHumanInput.readSnapshot(path: watch.path, trackedIndices: Set(watch.pending.compactMap { AntigravityHumanInput.index(requestID: $0.id) })) else {
-                // A coalesced write may still be inside the delete-journal
-                // transaction. Retry briefly without scanning or idle polling.
+                // A transaction or WAL checkpoint may overlap the observation.
+                // Retry briefly without scanning or idle polling.
                 if watch.retries < 6 {
                     let delay = min(0.025 * pow(2, Double(watch.retries)), 0.4)
                     watch.retries += 1
@@ -311,8 +327,9 @@ public final class AntigravityHumanInputWatcher: @unchecked Sendable {
             let ended = watch.pending.filter { request in
                 guard let index = AntigravityHumanInput.index(requestID: request.id), let step = steps.first(where: { $0.index == index }) else { return false }
                 let parts = request.id.split(separator: ":")
-                guard parts.count == 5, String(parts[2]) == step.identity, let round = Int(parts[3]) else { return false }
-                return step.terminal || step.round > round
+                guard parts.count == 5, let round = Int(parts[3]) else { return false }
+                if String(parts[2]) != step.identity { return true }
+                return step.terminal || step.round > round || step.kind == nil || step.requestID != request.id
             }
             if !ended.isEmpty {
                 watch.pending.removeAll { request in ended.contains(where: { $0.id == request.id }) }
@@ -330,9 +347,9 @@ public final class AntigravityHumanInputWatcher: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             for id in Array(self.watches.keys) where !sessionIDs.contains(id) {
-                if let watch = self.watches.removeValue(forKey: id) { watch.scheduledRead?.cancel(); watch.source?.cancel(); watch.directorySource?.cancel() }
+                self.watches.removeValue(forKey: id)?.stop()
             }
         }
     }
-    deinit { for watch in watches.values { watch.scheduledRead?.cancel(); watch.source?.cancel(); watch.directorySource?.cancel() } }
+    deinit { for watch in watches.values { watch.stop() } }
 }

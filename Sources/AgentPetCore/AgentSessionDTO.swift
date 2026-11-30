@@ -39,7 +39,10 @@ struct AgentSessionDTO: Codable {
     var codexTurnResult: CodexTurnResult?
     var antigravityTurnResult: CodexTurnResult?
     var antigravityFromDSH: Bool?
+    var antigravityDesktop: Bool?
     var antigravityEventAt: Date?
+    var antigravityInvocationNum: Int?
+    var antigravityInitialNumSteps: Int?
     var antigravityStepFloor: Int?
     var opencodeTurnResult: CodexTurnResult?
     var piTurnResult: CodexTurnResult?
@@ -100,7 +103,10 @@ struct AgentSessionDTO: Codable {
         self.codexTurnResult = session.codexTurnResult
         self.antigravityTurnResult = session.antigravityTurnResult
         self.antigravityFromDSH = session.antigravityFromDSH
+        self.antigravityDesktop = session.antigravityDesktop
         self.antigravityEventAt = session.antigravityEventAt
+        self.antigravityInvocationNum = session.antigravityInvocationNum
+        self.antigravityInitialNumSteps = session.antigravityInitialNumSteps
         self.antigravityStepFloor = session.antigravityStepFloor
         self.opencodeTurnResult = session.opencodeTurnResult
         self.piTurnResult = session.piTurnResult
@@ -162,7 +168,10 @@ struct AgentSessionDTO: Codable {
         value.codexTurnResult = codexTurnResult
         value.antigravityTurnResult = antigravityTurnResult
         value.antigravityFromDSH = antigravityFromDSH
+        value.antigravityDesktop = antigravityDesktop
         value.antigravityEventAt = antigravityEventAt
+        value.antigravityInvocationNum = antigravityInvocationNum
+        value.antigravityInitialNumSteps = antigravityInitialNumSteps
         value.antigravityStepFloor = antigravityStepFloor
         value.opencodeTurnResult = opencodeTurnResult
         value.piTurnResult = piTurnResult

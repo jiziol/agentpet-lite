@@ -121,49 +121,35 @@ enum AntigravityPublicResponse {
         return Step(index: index, executionID: id, completedAt: completed, text: text)
     }
     static func read(path: String, boundary: AntigravityVisibleMessage.Boundary) -> Snapshot? {
-        let fm = FileManager.default
-        guard let before = try? fm.attributesOfItem(atPath: path),
-              ((before[.size] as? NSNumber)?.int64Value ?? .max) <= 67_108_864,
-              !fm.fileExists(atPath: path + "-journal"), !fm.fileExists(atPath: path + "-wal") else { return nil }
-        var url = URLComponents(url: URL(fileURLWithPath: path), resolvingAgainstBaseURL: false)!
-        url.queryItems = [.init(name: "mode", value: "ro"), .init(name: "immutable", value: "1")]
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(url.string!, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }; return nil
-        }
-        defer { sqlite3_close(db) }
-        var total = 0
-        func blob(_ s: OpaquePointer?, _ column: Int32) -> Data? {
-            let n = Int(sqlite3_column_bytes(s, column)); total += n
-            guard n > 0, n <= 1_048_576, total <= 4_194_304, let p = sqlite3_column_blob(s, column) else { return nil }
-            return Data(bytes: p, count: n)
-        }
-        var executor: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT data FROM executor_metadata ORDER BY idx DESC LIMIT 1", -1, &executor, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_finalize(executor) }
-        guard sqlite3_step(executor) == SQLITE_ROW, let data = blob(executor, 0),
-              let e = fields(data, selecting: [1, 3, 9]), let identity = e[9] else { return nil }
-        let cancelled = integer(e[1]) == 2 && (integer(e[3]) ?? 0) >= UInt64(boundary.stepFloor)
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT idx,metadata,step_payload FROM steps WHERE step_type=15 AND status=3 AND idx>=? AND length(metadata)<=1048576 AND length(step_payload)<=1048576 ORDER BY idx DESC LIMIT 32", -1, &stmt, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, Int64(boundary.stepFloor))
-        var selected: Step?
-        while !cancelled {
-            let code = sqlite3_step(stmt)
-            if code == SQLITE_DONE { break }
-            guard code == SQLITE_ROW, let meta = blob(stmt, 1), let payload = blob(stmt, 2) else { return nil }
-            if let step = step(index: Int(sqlite3_column_int64(stmt, 0)), metadata: meta, payload: payload),
-               Data(step.executionID.utf8) == identity, step.completedAt >= boundary.startedAt {
-                selected = step; break
+        AntigravityInputDatabase.read(path) { db in
+            var total = 0
+            func blob(_ s: OpaquePointer?, _ column: Int32) -> Data? {
+                let n = Int(sqlite3_column_bytes(s, column)); total += n
+                guard n > 0, n <= 1_048_576, total <= 4_194_304, let p = sqlite3_column_blob(s, column) else { return nil }
+                return Data(bytes: p, count: n)
             }
+            var executor: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT data FROM executor_metadata ORDER BY idx DESC LIMIT 1", -1, &executor, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_finalize(executor) }
+            guard sqlite3_step(executor) == SQLITE_ROW, let data = blob(executor, 0),
+                  let e = fields(data, selecting: [1, 3, 9]), let identity = e[9] else { return nil }
+            let cancelled = integer(e[1]) == 2 && (integer(e[3]) ?? 0) >= UInt64(boundary.stepFloor)
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT idx,metadata,step_payload FROM steps WHERE step_type=15 AND status=3 AND idx>=? AND length(metadata)<=1048576 AND length(step_payload)<=1048576 ORDER BY idx DESC LIMIT 32", -1, &stmt, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_int64(stmt, 1, Int64(boundary.stepFloor))
+            var selected: Step?
+            while !cancelled {
+                let code = sqlite3_step(stmt)
+                if code == SQLITE_DONE { break }
+                guard code == SQLITE_ROW, let meta = blob(stmt, 1), let payload = blob(stmt, 2) else { return nil }
+                if let step = step(index: Int(sqlite3_column_int64(stmt, 0)), metadata: meta, payload: payload),
+                   Data(step.executionID.utf8) == identity, step.completedAt >= boundary.startedAt {
+                    selected = step; break
+                }
+            }
+            return Snapshot(step: selected, cancelled: cancelled)
         }
-        guard let after = try? fm.attributesOfItem(atPath: path),
-              before[.modificationDate] as? Date == after[.modificationDate] as? Date,
-              before[.size] as? NSNumber == after[.size] as? NSNumber,
-              before[.systemFileNumber] as? NSNumber == after[.systemFileNumber] as? NSNumber,
-              !fm.fileExists(atPath: path + "-journal"), !fm.fileExists(atPath: path + "-wal") else { return nil }
-        return Snapshot(step: selected, cancelled: cancelled)
     }
 }
 

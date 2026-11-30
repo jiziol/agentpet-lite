@@ -103,6 +103,107 @@ final class CodexIntegrationTests: XCTestCase {
         XCTAssertEqual(CodexMetadata.read(sessionID: b, home: home.path)?.isDesktop, false)
     }
 
+    func testMigratedDesktopReadsTheCurrentOwnerSQLiteNavigationState() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        var threads: OpaquePointer?, settings: OpaquePointer?
+        defer { sqlite3_close(threads); sqlite3_close(settings) }
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path, &threads), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent(".codex-global-state.sqlite").path, &settings), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(threads, """
+            CREATE TABLE threads(id TEXT PRIMARY KEY,title TEXT,originator TEXT,source TEXT);
+            INSERT INTO threads VALUES('\(a)','Migrated','codex-tui','vscode'),('\(b)','CLI','codex-tui','cli');
+            """, nil, nil, nil), SQLITE_OK)
+        func sql(_ statement: String) {
+            XCTAssertEqual(sqlite3_exec(settings, statement, nil, nil, nil), SQLITE_OK)
+        }
+        sql("""
+            PRAGMA user_version = 1;
+            CREATE TABLE settings(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key)) WITHOUT ROWID;
+            INSERT INTO settings VALUES
+              ('global','electron-renderer-content-owner','"current"'),
+              ('electron-owner-atoms:other','thread-tab-routes-v1:\(a)','{"version":1,"routes":[],"topology":{}}'),
+              ('electron-owner-atoms:current','thread-user-activity-times-v1','{"[\\"remote\\",\\"\(a)\\"]":123}');
+            """)
+        let legacyFile = home.appendingPathComponent(".codex-global-state.json")
+        let stale = ["electron-persisted-atom-state": ["thread-tab-routes-v1:" + a: ["version": 1, "routes": [], "topology": [:]]]]
+        try JSONSerialization.data(withJSONObject: stale).write(to: legacyFile)
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.isDesktop, false)
+        try FileManager.default.removeItem(at: legacyFile)
+
+        sql("""
+            UPDATE settings SET value = '{"[\\"local\\",\\"\(a)\\"]":123}'
+            WHERE scope = 'electron-owner-atoms:current' AND key = 'thread-user-activity-times-v1';
+            """)
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.isDesktop, true)
+        sql("""
+            DELETE FROM settings WHERE key = 'thread-user-activity-times-v1';
+            INSERT INTO settings VALUES
+              ('electron-owner-atoms:current','thread-tab-routes-v1:\(a)','{"version":1,"routes":[],"topology":{}}'),
+              ('atom','thread-tab-routes-v1:\(b)','{"version":1,"routes":[],"topology":{}}');
+            """)
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.isDesktop, true)
+        XCTAssertEqual(CodexMetadata.read(sessionID: b, home: home.path)?.isDesktop, false)
+        XCTAssertEqual(CodexMetadata.read(sessionID: b, home: home.path)?.desktopFallback, true)
+        XCTAssertEqual(sqlite3_exec(threads, "UPDATE threads SET source = 'cli' WHERE id = '\(a)'", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.desktopFallback, true)
+        sql("DELETE FROM settings WHERE scope = 'electron-owner-atoms:current';")
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.desktopFallback, false)
+        XCTAssertEqual(sqlite3_exec(threads, "UPDATE threads SET source = 'vscode' WHERE id = '\(a)'", nil, nil, nil), SQLITE_OK)
+
+        sql("INSERT INTO settings VALUES ('atom','thread-tab-routes-v1:\(a)','{\"version\":1,\"routes\":[],\"topology\":{}}');")
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.isDesktop, true)
+        try JSONSerialization.data(withJSONObject: stale).write(to: legacyFile)
+        sql("PRAGMA user_version = 2;")
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.isDesktop, false)
+    }
+
+    func testCustomOriginatorRequiresExactCurrentDesktopEvidence() throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        var threads: OpaquePointer?, settings: OpaquePointer?
+        defer { sqlite3_close(threads); sqlite3_close(settings) }
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path, &threads), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(threads, """
+            CREATE TABLE threads(id TEXT PRIMARY KEY,title TEXT,originator TEXT,source TEXT);
+            INSERT INTO threads VALUES('\(a)','Desktop','custom-desktop-client','vscode');
+            """, nil, nil, nil), SQLITE_OK)
+
+        let activityKey = "[\"local\",\"\(a)\"]"
+        let legacy = ["electron-persisted-atom-state": ["thread-user-activity-times-v1": [activityKey: 123]]]
+        try JSONSerialization.data(withJSONObject: legacy).write(to: home.appendingPathComponent(".codex-global-state.json"))
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.isDesktop, false)
+
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent(".codex-global-state.sqlite").path, &settings), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(settings, """
+            PRAGMA user_version = 1;
+            CREATE TABLE settings(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key)) WITHOUT ROWID;
+            INSERT INTO settings VALUES
+              ('global','electron-renderer-content-owner','"current"'),
+              ('electron-owner-atoms:other','thread-user-activity-times-v1','{"[\\"local\\",\\"\(a)\\"]":123}'),
+              ('electron-owner-atoms:current','thread-user-activity-times-v1','{"[\\"remote\\",\\"\(a)\\"]":123,"[\\"local\\",\\"\(b)\\"]":123}');
+            """, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(CodexMetadata.read(sessionID: a, home: home.path)?.isDesktop, false)
+
+        XCTAssertEqual(sqlite3_exec(settings, """
+            UPDATE settings SET value = '{"[\\"local\\",\\"\(a)\\"]":123}'
+            WHERE scope = 'electron-owner-atoms:current' AND key = 'thread-user-activity-times-v1';
+            """, nil, nil, nil), SQLITE_OK)
+        let desktopRecord = try XCTUnwrap(CodexMetadata.read(sessionID: a, home: home.path))
+        XCTAssertTrue(desktopRecord.isDesktop)
+        XCTAssertFalse(desktopRecord.desktopFallback)
+        let store = SessionStore(), now = Date(timeIntervalSince1970: 100)
+        store.apply(.init(sessionId: a, agentKind: .codex, eventName: "Stop", timestamp: now), now: now)
+        store.updateCodexMetadata(id: a, record: desktopRecord, home: home.path)
+        XCTAssertEqual(store.session(id: a)?.codexDesktop, true)
+        XCTAssertEqual(store.session(id: a)?.hasUnread, true)
+
+        XCTAssertEqual(sqlite3_exec(threads, "UPDATE threads SET source = 'cli' WHERE id = '\(a)'", nil, nil, nil), SQLITE_OK)
+        let cliRecord = try XCTUnwrap(CodexMetadata.read(sessionID: a, home: home.path))
+        XCTAssertFalse(cliRecord.isDesktop)
+        XCTAssertFalse(cliRecord.desktopFallback)
+    }
+
     func testCodexToolActivityDoesNotExposeCommandArguments() throws {
         let input: [String: Any] = ["session_id": a, "hook_event_name": "PreToolUse", "tool_name": "functions.exec_command", "tool_input": ["cmd": "curl -H 'Authorization: SECRET' https://example.invalid"], "model": "example-model"]
         let event = HookPayload.event(forAgent: .codex, stdin: try JSONSerialization.data(withJSONObject: input), now: Date())

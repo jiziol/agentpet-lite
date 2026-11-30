@@ -9,6 +9,7 @@ public enum CodexMetadata {
         public let model: String?
         public let rolloutPath: String?
         public let isDesktop: Bool
+        public internal(set) var desktopFallback: Bool = false
     }
 
     public static var defaultHome: String {
@@ -44,9 +45,9 @@ public enum CodexMetadata {
         let model = columns.contains("model") ? "model" : "NULL"
         let rollout = columns.contains("rollout_path") ? "rollout_path" : "NULL"
         let origin = columns.contains("originator") ? "originator" : "NULL"
-        let source = columns.contains("source") ? "source" : "NULL"
+        let sourceColumn = columns.contains("source") ? "source" : "NULL"
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT \(title), \(model), \(rollout), \(origin), \(source) FROM threads WHERE id = ? LIMIT 1", -1, &statement, nil) == SQLITE_OK else { return nil }
+        guard sqlite3_prepare_v2(db, "SELECT \(title), \(model), \(rollout), \(origin), \(sourceColumn) FROM threads WHERE id = ? LIMIT 1", -1, &statement, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(statement) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         sqlite3_bind_text(statement, 1, sessionID, -1, transient)
@@ -57,37 +58,98 @@ public enum CodexMetadata {
             return result.isEmpty ? nil : result
         }
         let originator = string(3)?.lowercased()
-        // Resuming a CLI thread in Desktop retains codex-tui as its creator.
-        // vscode is shared with the editor extension, so require Desktop's own
-        // exact local-thread activity or saved tabs as navigation evidence.
-        // A thread resumed in the CLI has source=cli and keeps terminal routing.
-        let migratedDesktop = originator == "codex-tui" && string(4) == "vscode"
-            && hasDesktopNavigationEvidence(sessionID: sessionID, home: home)
+        let source = string(4)
+        let isTUIOrigin = originator == "codex-tui"
+        // Desktop-resumed threads may keep a custom originator. The versioned
+        // desktop SQLite state can establish the exact route for those threads.
+        // Recent app-server versions can retain the original CLI source even
+        // after a Desktop turn. The current Desktop database can establish an
+        // alternate route while an exact terminal target still takes priority.
+        let hasDesktopRoute = (source == "vscode" || (source == "cli" && isTUIOrigin))
+            && hasDesktopNavigationEvidence(sessionID: sessionID, home: home,
+                                            allowLegacyJSON: source == "vscode" && isTUIOrigin)
         return Record(title: string(0).map { String($0.prefix(240)) },
                       model: string(1).map { String($0.prefix(80)) }, rolloutPath: string(2),
-                      isDesktop: originator?.contains("codex desktop") == true || migratedDesktop)
+                      isDesktop: originator?.contains("codex desktop") == true || (source == "vscode" && hasDesktopRoute),
+                      desktopFallback: source == "cli" && hasDesktopRoute)
     }
 
     /// Persistent navigation availability, not exclusive live host ownership or
     /// a read receipt. Inspect only versioned activity/tab markers, never content.
-    private static func hasDesktopNavigationEvidence(sessionID: String, home: String) -> Bool {
-        let path = home + "/.codex-global-state.json"
-        let limit = 4_194_304
-        guard let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber,
-              size.intValue <= limit, let data = FileManager.default.contents(atPath: path), data.count <= limit,
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let atoms = root["electron-persisted-atom-state"] as? [String: Any] else { return false }
-        if let activity = atoms["thread-user-activity-times-v1"] as? [String: Any],
+    private static func hasDesktopNavigationEvidence(sessionID: String, home: String, allowLegacyJSON: Bool) -> Bool {
+        let activityKey = "thread-user-activity-times-v1"
+        let tabsKey = "thread-tab-routes-v1:" + sessionID
+        let sqlitePath = home + "/.codex-global-state.sqlite"
+        let atoms: [String: Any]?
+        if FileManager.default.fileExists(atPath: sqlitePath) {
+            atoms = desktopSQLiteAtoms(path: sqlitePath, keys: [activityKey, tabsKey])
+        } else {
+            atoms = allowLegacyJSON ? legacyDesktopAtoms(home: home) : nil
+        }
+        guard let atoms else { return false }
+        if let activity = atoms[activityKey] as? [String: Any],
            let timestamp = activity["[\"local\",\"\(sessionID)\"]"] as? NSNumber,
            CFGetTypeID(timestamp) != CFBooleanGetTypeID(),
            timestamp.doubleValue.isFinite, timestamp.doubleValue > 0 { return true }
         // Desktop may evict activity for a background thread. A saved tab
         // topology (including an empty one) is independent exact-ID evidence.
-        guard let tabs = atoms["thread-tab-routes-v1:" + sessionID] as? [String: Any],
+        guard let tabs = atoms[tabsKey] as? [String: Any],
               let version = tabs["version"] as? NSNumber,
               CFGetTypeID(version) != CFBooleanGetTypeID(), version.doubleValue == 1,
               tabs["routes"] is [Any], tabs["topology"] is [String: Any] else { return false }
         return true
+    }
+
+    private static let desktopStateValueLimit = 4_194_304
+
+    private static func legacyDesktopAtoms(home: String) -> [String: Any]? {
+        let path = home + "/.codex-global-state.json"
+        guard let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber,
+              size.intValue <= desktopStateValueLimit, let data = FileManager.default.contents(atPath: path),
+              data.count <= desktopStateValueLimit,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return root["electron-persisted-atom-state"] as? [String: Any]
+    }
+
+    /// The migrated JSON can remain on disk as a backup. A versioned SQLite
+    /// database takes precedence, including when it has no matching markers.
+    private static func desktopSQLiteAtoms(path: String, keys: [String]) -> [String: Any]? {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return nil }
+        sqlite3_busy_timeout(db, 100)
+        // Read the owner and markers in the same snapshot across account switches.
+        guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { return nil }
+        var version: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &version, nil) == SQLITE_OK else { return nil }
+        let supported = sqlite3_step(version) == SQLITE_ROW && sqlite3_column_int(version, 0) == 1
+        sqlite3_finalize(version)
+        guard supported else { return nil }
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT value FROM settings WHERE scope = ? AND key = ? LIMIT 1", -1,
+                                 &statement, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        func read(scope: String, key: String) -> Data? {
+            sqlite3_reset(statement)
+            sqlite3_bind_text(statement, 1, scope, -1, transient)
+            sqlite3_bind_text(statement, 2, key, -1, transient)
+            guard sqlite3_step(statement) == SQLITE_ROW, sqlite3_column_type(statement, 0) == SQLITE_TEXT else { return nil }
+            let count = Int(sqlite3_column_bytes(statement, 0))
+            guard count <= desktopStateValueLimit, let bytes = sqlite3_column_blob(statement, 0) else { return nil }
+            return Data(bytes: bytes, count: count)
+        }
+        let owner = read(scope: "global", key: "electron-renderer-content-owner").flatMap {
+            (try? JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed)) as? String
+        }
+        var atoms: [String: Any] = [:]
+        for key in keys {
+            let data = read(scope: "atom", key: key)
+                ?? owner.flatMap { read(scope: "electron-owner-atoms:" + $0, key: key) }
+            if let data { atoms[key] = try? JSONSerialization.jsonObject(with: data) }
+        }
+        return atoms
     }
 
     public static func threadURL(sessionID: String) -> URL? {

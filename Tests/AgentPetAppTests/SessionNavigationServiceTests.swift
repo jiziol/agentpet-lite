@@ -1,3 +1,4 @@
+import ApplicationServices
 import XCTest
 import CSQLite
 @testable import AgentPetCore
@@ -9,6 +10,12 @@ final class SessionNavigationServiceTests: XCTestCase {
         var binding = DSHAntigravityBinding.Lookup.notFound
         var selectedTargets: [DSHObservation] = []
         func dshBinding(_ session: AgentSession) async -> DSHAntigravityBinding.Lookup { calls.append("binding"); return binding }
+        var agyDesktop: AntigravityDesktopNavigation.Outcome = .unavailable
+        var agyDesktopRequests: [String] = []
+        func openAntigravityDesktop(_ session: AgentSession, validate: @escaping @MainActor () -> Bool) async -> AntigravityDesktopNavigation.Outcome {
+            agyDesktopRequests.append(session.id)
+            return validate() ? agyDesktop : .superseded
+        }
         var lookup = AionUiMetadata.Lookup.notFound
         var selected = true
         var tuiSelection: OpencodeTUINavigation.Result?
@@ -18,6 +25,7 @@ final class SessionNavigationServiceTests: XCTestCase {
         var foreground = true
         var calls: [String] = []
         var openedURLs: [URL] = []
+        var readCodexMetadata: (AgentSession) -> CodexMetadata.Record? = { _ in nil }
         var onFocus: (() -> Void)?
         var gate: CheckedContinuation<TerminalFocus.Result, Never>?
         var suspendFocus = false
@@ -27,6 +35,7 @@ final class SessionNavigationServiceTests: XCTestCase {
         var dshActivationOutcome: DSHActivationOutcome = .activated
         var onActivate: (() -> Void)?
         func association(_ session: AgentSession) async -> AionUiMetadata.Lookup { calls.append("association"); return lookup }
+        func codexMetadata(_ session: AgentSession) async -> CodexMetadata.Record? { readCodexMetadata(session) }
         func selectOpencode(_ session: AgentSession) async -> OpencodeTUINavigation.Result {
             calls.append("select")
             if let tuiSelection { return tuiSelection }
@@ -192,6 +201,64 @@ final class SessionNavigationServiceTests: XCTestCase {
         }
     }
 
+    func testCodexClickRechecksTheHostAfterAChatMoves() async {
+        for desktop in [true, false] {
+            var clicked = session(.codex)
+            clicked.terminalProgram = "iTerm.app"
+            clicked.terminalTTY = "/dev/ttys037"
+            clicked.codexDesktop = !desktop
+            let backend = Backend()
+            backend.terminal = desktop ? .activatedApplication : .openedTarget
+            backend.readCodexMetadata = { session in
+                XCTAssertEqual(session.id, clicked.id)
+                return .init(title: nil, model: nil, rolloutPath: nil, isDesktop: desktop)
+            }
+            let done = expectation(description: "chat opens in its current host")
+            let service = service(backend, session: { _ in clicked }) { _, result in
+                switch (desktop, result) {
+                case (true, .opened(.deepLinkAcceptedAndForeground)), (false, .opened(.terminalTarget)): break
+                default: XCTFail("Must use the current host instead of the saved route")
+                }
+                done.fulfill()
+            }
+            XCTAssertTrue(service.navigate(clicked))
+            await fulfillment(of: [done], timeout: 1)
+            XCTAssertEqual(backend.calls, desktop ? ["association", "open:com.openai.codex"] : ["association", "focus"])
+            XCTAssertEqual(backend.openedURLs.map(\.absoluteString), desktop ? ["codex://threads/" + clicked.id] : [])
+        }
+    }
+
+    func testCodexCLIOriginCanUseDesktopWhenItsOldTerminalCannotBeLocated() async {
+        for (tty, terminalResult, calls) in [
+            (nil, TerminalFocus.Result.activatedApplication, ["association", "open:com.openai.codex"]),
+            ("/dev/ttys037", .failed, ["association", "focus", "open:com.openai.codex"]),
+            ("/dev/ttys037", .openedTarget, ["association", "focus"])
+        ] {
+            var clicked = session(.codex)
+            clicked.terminalProgram = "iTerm.app"
+            clicked.terminalTTY = tty
+            let backend = Backend(); backend.terminal = terminalResult
+            backend.readCodexMetadata = { _ in
+                .init(title: nil, model: nil, rolloutPath: nil, isDesktop: false, desktopFallback: true)
+            }
+            let done = expectation(description: "shared chat opens precisely")
+            let service = service(backend, session: { _ in clicked }) { _, result in
+                switch (terminalResult, result) {
+                case (.openedTarget, .opened(.terminalTarget)),
+                     (.activatedApplication, .opened(.deepLinkAcceptedAndForeground)),
+                     (.failed, .opened(.deepLinkAcceptedAndForeground)): break
+                default: XCTFail("Must use a precise terminal or desktop target")
+                }
+                done.fulfill()
+            }
+            XCTAssertTrue(service.navigate(clicked))
+            await fulfillment(of: [done], timeout: 1)
+            XCTAssertEqual(backend.calls, calls)
+            XCTAssertEqual(backend.openedURLs.map(\.absoluteString),
+                           terminalResult == .openedTarget ? [] : ["codex://threads/" + clicked.id])
+        }
+    }
+
     func testPiExactAionUiAssociationTakesPriorityOverInheritedTerminal() async {
         let s = session(.pi, id: "pi:/synthetic/fixture.jsonl")
         let backend = Backend()
@@ -276,6 +343,78 @@ final class SessionNavigationServiceTests: XCTestCase {
             XCTAssertEqual(b.selectedTargets.map(\.nativeSessionID), [target.nativeSessionID, target.nativeSessionID])
             XCTAssertFalse(b.calls.contains("focus"))
         }
+    }
+
+    func testStandaloneAntigravityDesktopRequiresAnExactReceiptAndLeavesCLIOnTerminal() async {
+        for outcome in [AntigravityDesktopNavigation.Outcome.opened, .unconfirmed, .accessibilityRequired] {
+            var desktop = session(.antigravity)
+            desktop.terminalProgram = nil
+            let backend = Backend(); backend.agyDesktop = outcome
+            let done = expectation(description: "confirmed desktop navigation or precise failure")
+            let service = service(backend, session: { _ in desktop }) { _, result in
+                switch (outcome, result) {
+                case (.opened, .opened(.antigravityDesktopTarget)),
+                     (.unconfirmed, .failed), (.accessibilityRequired, .failed): break
+                default: XCTFail("Desktop navigation must acknowledge only a confirmed target")
+                }
+                done.fulfill()
+            }
+            XCTAssertTrue(service.navigate(desktop))
+            await fulfillment(of: [done], timeout: 1)
+            XCTAssertEqual(backend.agyDesktopRequests, [desktop.id])
+            XCTAssertTrue(backend.focusedSessions.isEmpty)
+        }
+        let cli = session(.antigravity)
+        let backend = Backend(); backend.agyDesktop = .opened
+        let done = expectation(description: "CLI stays on terminal")
+        let service = service(backend, session: { _ in cli }) { _, result in
+            if case .opened(.terminalTarget) = result {} else { XCTFail("CLI navigation must use the terminal") }
+            done.fulfill()
+        }
+        XCTAssertTrue(service.navigate(cli))
+        await fulfillment(of: [done], timeout: 1)
+        XCTAssertTrue(backend.agyDesktopRequests.isEmpty)
+    }
+
+    func testAntigravityDesktopRouteOnlyParsesAnExactNativeConversationURL() throws {
+        let id = "00000000-0000-4000-8000-000000000005"
+        let target = try XCTUnwrap(URL(string: "https://127.0.0.1:54321/c/\(id)?project=outside-of-project"))
+        XCTAssertEqual(AntigravityDesktopNavigation.Route(target)?.sessionID, UUID(uuidString: id))
+        XCTAssertEqual(AntigravityDesktopNavigation.Route(target)?.port, 54321)
+        let route = try XCTUnwrap(AntigravityDesktopNavigation.Route(target))
+        let session = try XCTUnwrap(UUID(uuidString: id))
+        XCTAssertTrue(route.represents(session, port: 54321))
+        XCTAssertFalse(route.represents(session, port: 54322))
+        XCTAssertFalse(route.represents(UUID(), port: 54321))
+        let home = try XCTUnwrap(URL(string: "https://127.0.0.1:54321/"))
+        XCTAssertNil(try XCTUnwrap(AntigravityDesktopNavigation.Route(home)).sessionID)
+        for url in ["https://example.test:54321/c/\(id)", "http://127.0.0.1:54321/c/\(id)",
+                    "https://127.0.0.1/c/\(id)", "https://127.0.0.1:54321/c/\(id)/other",
+                    "https://127.0.0.1:54321/c/not-a-uuid", "https://127.0.0.1:54321/customizations"] {
+            XCTAssertNil(AntigravityDesktopNavigation.Route(try XCTUnwrap(URL(string: url))))
+        }
+    }
+
+    func testAntigravityReadsApplicationRoleBeforeDiscoveringWindows() {
+        let app = AXUIElementCreateApplication(41)
+        let focused = AXUIElementCreateApplication(42)
+        let main = AXUIElementCreateApplication(43)
+        let listed = AXUIElementCreateApplication(44)
+        var requested: [String] = []
+        let windows = AntigravityDesktopNavigation.discoveryWindows(app: app) { element, attribute in
+            XCTAssertTrue(CFEqual(element, app))
+            requested.append(attribute)
+            switch attribute {
+            case kAXRoleAttribute: return "AXApplication" as CFString
+            case kAXFocusedWindowAttribute: return focused
+            case kAXMainWindowAttribute: return main
+            case kAXWindowsAttribute: return [main, listed] as NSArray
+            default: return nil
+            }
+        }
+        XCTAssertEqual(requested, [kAXRoleAttribute, kAXFocusedWindowAttribute, kAXMainWindowAttribute, kAXWindowsAttribute])
+        XCTAssertEqual(windows.count, 3)
+        XCTAssertTrue(zip(windows, [focused, main, listed]).allSatisfy { CFEqual($0.0, $0.1) })
     }
 
     func testDSHAgyUnknownAmbiguousOrDisconnectedCannotAcknowledgeOrOpenTerminal() async {

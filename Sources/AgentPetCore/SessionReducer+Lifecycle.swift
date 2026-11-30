@@ -10,6 +10,11 @@ extension SessionReducer {
         let previous = session
         if let latest = session.codexLifecycleAt, event.timestamp <= latest { return nil }
         if let result = event.result {
+            if session.codexTurnID == event.turnID, session.turnEndedAt != nil,
+               session.codexTurnResult == result || session.codexTurnResult == .cancelled {
+                // Duplicate or late completion for an already-settled turn must not reset turnEndedAt.
+                return nil
+            }
             if session.codexTurnID != event.turnID {
                 // A previous turn's terminal record must not end a new prompt.
                 if let start = session.turnStartedAt, event.timestamp < start { return nil }
@@ -171,17 +176,30 @@ extension SessionReducer {
             }
             if event.agentKind == .antigravity {
                 guard event.timestamp > (existing.antigravityEventAt ?? existing.updatedAt) else { return nil }
-                // Post-tool/queued work after Esc must not reopen the stopped
-                // task. A fresh native invocation is required to resume it.
-                if existing.antigravityTurnResult == .cancelled &&
-                    (state == .done || (state == .working && event.antigravityNewInvocation != true)) { return nil }
-                if event.antigravityNewInvocation == true, let fromDSH = event.antigravityFromDSH {
+                let startsInvocation = event.antigravityNewInvocation == true
+                // A finished turn stays closed until a new invocation.
+                if existing.antigravityTurnResult != nil &&
+                    (state == .done || (state == .working && !startsInvocation)) { return nil }
+                // Keep a late start from replacing the boundary of an active invocation.
+                if startsInvocation && !acceptsAntigravityInvocation(event, after: existing) { return nil }
+                if startsInvocation, let fromDSH = event.antigravityFromDSH {
                     existing.antigravityFromDSH = fromDSH
                 } else if existing.antigravityFromDSH == nil, let fromDSH = event.antigravityFromDSH {
                     existing.antigravityFromDSH = fromDSH
                 }
+                if startsInvocation, let desktop = event.antigravityDesktop {
+                    existing.antigravityDesktop = desktop
+                } else if existing.antigravityDesktop == nil, let desktop = event.antigravityDesktop {
+                    existing.antigravityDesktop = desktop
+                }
                 existing.antigravityEventAt = event.timestamp
-                if event.antigravityNewInvocation == true {
+                if startsInvocation {
+                    if let num = event.antigravityInvocationNum {
+                        existing.antigravityInvocationNum = num
+                    }
+                    if let steps = event.antigravityInitialNumSteps {
+                        existing.antigravityInitialNumSteps = max(existing.antigravityInitialNumSteps ?? steps, steps)
+                    }
                     // A missing boundary cannot inherit evidence from an old
                     // invocation. Native tool hooks only advance this floor.
                     existing.antigravityStepFloor = event.antigravityStepFloor
@@ -211,7 +229,13 @@ extension SessionReducer {
                 existing.readAt = nil
                 existing.interactionGeneration = (existing.interactionGeneration ?? 0) + 1
             }
-            if event.agentKind == .pi { existing.piTurnResult = state == .done ? event.turnResult : nil }
+            if event.agentKind == .pi {
+                if existing.state == .done && state == .done && existing.piTurnResult == .completed &&
+                    (event.turnResult == .completed || event.turnResult == nil) && existing.turnEndedAt != nil {
+                    return nil
+                }
+                existing.piTurnResult = state == .done ? event.turnResult : nil
+            }
             if (state == .done || state == .waiting) && (existing.state != state || existing.message != event.message) {
                 existing.notificationVersion += 1
             }
@@ -231,11 +255,13 @@ extension SessionReducer {
             if let name = event.agentName { existing.agentName = name }
             existing.message = event.message
             existing.pendingApproval = pendingApproval
-            if state == .done && event.agentKind != .codex && event.agentKind != .antigravity { existing.turnEndedAt = event.timestamp }
+            if state == .done && event.agentKind != .codex && event.agentKind != .antigravity && existing.turnEndedAt == nil {
+                existing.turnEndedAt = event.timestamp
+            }
             if state == .waiting && existing.humanRequests == nil { existing.humanRequests = [] }
             holdHumanRequests(&existing, previous: previous)
             byID[event.sessionId] = existing
-            if (event.agentKind == .codex || event.agentKind == .antigravity || existing.humanRequests != nil) && (priorState != state || state != .working || priorGeneration != existing.interactionGeneration || priorAgyStepFloor != existing.antigravityStepFloor || previous.antigravityFromDSH != existing.antigravityFromDSH || hadReadReceipt != existing.hasReadReceipt) { persistCodexSessions() }
+            if (event.agentKind == .codex || event.agentKind == .antigravity || existing.humanRequests != nil) && (priorState != state || state != .working || priorGeneration != existing.interactionGeneration || priorAgyStepFloor != existing.antigravityStepFloor || previous.antigravityInvocationNum != existing.antigravityInvocationNum || previous.antigravityInitialNumSteps != existing.antigravityInitialNumSteps || previous.antigravityFromDSH != existing.antigravityFromDSH || previous.antigravityDesktop != existing.antigravityDesktop || hadReadReceipt != existing.hasReadReceipt) { persistCodexSessions() }
             return existing
         }
         var session = AgentSession(
@@ -260,8 +286,11 @@ extension SessionReducer {
         }
         if event.agentKind == .antigravity {
             session.antigravityFromDSH = event.antigravityFromDSH
+            session.antigravityDesktop = event.antigravityDesktop
             session.antigravityTurnResult = event.turnResult
             session.antigravityEventAt = event.timestamp
+            session.antigravityInvocationNum = event.antigravityInvocationNum
+            session.antigravityInitialNumSteps = event.antigravityInitialNumSteps
             session.antigravityStepFloor = event.antigravityStepFloor
             session.turnStartedAt = state == .working ? event.timestamp : nil
             session.turnEndedAt = state == .done ? event.timestamp : nil
@@ -279,6 +308,25 @@ extension SessionReducer {
         _ = attachPendingAOBinding(id: event.sessionId)
         if event.agentKind == .codex || event.agentKind == .antigravity || session.humanRequests != nil { persistCodexSessions() }
         return byID[event.sessionId] ?? session
+    }
+
+    /// Native step progress takes precedence over the process-local invocation
+    /// number, which can reset when a session resumes. A matching step boundary
+    /// can refresh a live invocation, while a finished one requires progress.
+    private func acceptsAntigravityInvocation(_ event: AgentEvent, after existing: AgentSession) -> Bool {
+        let finished = existing.antigravityTurnResult != nil
+        if let incomingSteps = event.antigravityInitialNumSteps, incomingSteps > 0 {
+            let previousStart = max(0, existing.antigravityInitialNumSteps ?? 0) - 1
+            let knownFloor = max(previousStart, existing.antigravityStepFloor ?? -1)
+            let incomingFloor = incomingSteps - 1
+            if incomingFloor != knownFloor { return incomingFloor > knownFloor }
+            if finished { return false }
+        }
+        if let incomingNum = event.antigravityInvocationNum,
+           let previousNum = existing.antigravityInvocationNum {
+            return incomingNum > previousNum || (!finished && incomingNum == previousNum)
+        }
+        return true
     }
 
     func applyOpencode(_ event: AgentEvent, now: Date) -> AgentSession? {

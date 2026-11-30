@@ -32,7 +32,7 @@ Codex／agy／OpenCode／Pi 按钮只管理上述全局位置；项目内、第�
 - 检测时显示加载反馈；读取失败时保留上次已知结论（首次失败没有状态结论），ⓘ显示原因，禁用配置操作。不会把失败判为未配置。冲突、归属检查、备份和拒绝覆盖继续生效。
 - DSH 卡片使用“Manage”打开宿主；旧 toolkit 内的 bridge 和旧名独立包在 DSH 原生管理器中拆分／迁移，不由应用移除整个 toolkit。
 
-Test 按客户端选择测试对象：Codex／OpenCode／Pi 使用临时隔离接口；DSH 检查日常 desktop 接入环境与 bridge。未配置时仍可 Test，不启动真实模型任务：
+Test 按客户端选择测试对象：Codex／agy／OpenCode／Pi 使用临时隔离接口；DSH 检查日常 desktop 接入环境与 bridge。未配置时仍可 Test，不启动真实模型任务：
 
 | 客户端 | Test 路径 | 成功依据／限制 |
 | --- | --- | --- |
@@ -41,12 +41,18 @@ Test 按客户端选择测试对象：Codex／OpenCode／Pi 使用临时隔离�
 | OpenCode V1 | 隔离配置，ACP stdio | initialize 同 ID 返回 protocolVersion=1 和 agentInfo；本机仅有 V2 时 V1 的真实接口仍待验证 |
 | Pi | 离线 `--mode rpc --no-session`，禁用扩展、MCP、工具及资源发现 | get_state 同 ID 成功返回空闲、零消息；不保存会话或验证模型认证 |
 | DSH | 所选DSH实例的版本化桥接协议 | 同UID内核端点与应用祖先校验；空会话健康、协议／事件连接／待办与导航能力分开检查；兼容包版本独立于应用，旧v1使用新鲜观察回退 |
-| agy | 暂无已核实的公开无推理握手路径 | 显示限制；不发 prompt 或启动 Remote Control 守护进程，不以版本检查冒充成功 |
+| agy ≥1.5.0 | 隔离 HOME 与配置的 `agy acp` stdio | `initialize` 同 ID 返回 ACP v1 与 Agent 身份；实测 1.5.17。仅验证本地握手，账号、Hook、模型和导航另行验证 |
 | Claude Code | 保持兼容入口的维护边界 | 不新增连接测试适配，明确显示限制 |
 
 结果面板显示测试中、成功、失败、超时、取消或不支持及下一步，使用本次请求 ID 关联。重复点击受保护；取消、关闭面板或超时收尾本轮临时进程。Test 不复制客户端令牌、修改真实配置／信任、创建真实任务／历史／养成／阅读回执或更新真实上报时间；成功只覆盖本次所列接口或 bridge 通信，不代表 Hook、气泡、生命周期、模型访问和导航均已通过。气泡页的隔离预览继续保留，其结果不能替代连接测试。
 
-接口依据：[Codex App Server](https://learn.chatgpt.com/docs/app-server)、[OpenCode API](https://opencode.ai/v2/docs/api/)、[V1 ACP](https://opencode.ai/docs/acp/)、[Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)。
+接口依据：[Codex App Server](https://learn.chatgpt.com/docs/app-server)、[Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp)、[OpenCode API](https://opencode.ai/v2/docs/api/)、[V1 ACP](https://opencode.ai/docs/acp/)、[Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)。
+
+### Antigravity 桌面 App
+
+已在 Antigravity 2.36.0 核对普通任务状态、模型、会话标题和气泡跳转。桌面端单选与多选会显示「等待你的选择」，提交答案后继续跟踪当前回合。点击气泡时，Lite 在运行中的 Antigravity 窗口按会话 ID 定位并确认目标。目标需已打开或显示在侧栏，macOS「隐私与安全性 → 辅助功能」需允许 AgentPet Lite。ad-hoc 签名变化后，macOS 可能要求为新构建重新授权。
+
+设置里的 Antigravity **Test** 使用本机 `agy acp`，验证范围见上表。独立 Antigravity 用量仍在当前 Token 采集范围之外。
 
 ## 安装与使用
 
@@ -110,6 +116,7 @@ Codex／agy／OpenCode／Pi 的配置修改复用 HookFileTransaction：拒绝�
 - OpenCode 1.19.0：原生服务发现插件，新会话事件抵达隔离 socket；移除并重启后不再上报。会话创建不进行模型推理。
 - OpenCode 2.x：上述无模型脚本在原生私有服务中指定不存在的模型，确认本机 `provider.no-route` 失败抵达插件及移除后停止上报；不向模型端点发请求。空闲会话不会激活位置插件或制造任务帧。正常完成／工具活动另用本机模拟模型验证，不把“插件列出”视为运行任务已验收。
 - agy 1.3.5：官方格式配置、安装命令处理原生形状载荷、合法 `{}` 输出与移除均通过；**没有在全新账号中重新登录、交互加载或调用真实模型**，不宣称该完整链路已重新专项验收。
+- agy 1.5.17：隔离 ACP Test 已核实。使用本机模拟端点验证开始、工具和完成 Hook，以及活动 WAL 中的选择出现和答复。Lite 在私有临时目录读取当前会话数据库和 WAL 的一致副本，保留 agy 原库及其共享内存文件。真实账号及不同终端场景需单独验收。
 
 可复现无模型原生检查（需要本机 Codex／agy／OpenCode，以及已构建的开发 Local 包；该脚本按 Local 身份设置隔离端点，不能直接替换为正式 Lite helper）：
 
@@ -121,7 +128,7 @@ bash scripts/test-integration-setup.sh "$PWD/build/AgentPet Local.app/Contents/M
 
 `scripts/install-codex-local.py` 与 `install-antigravity-local.py` 仅迁移精确识别的旧官方命令，不能代替新环境通用安装器或任意改写现有配置。旧 OpenCode Python 迁移器已退役；OpenCode 安装、更新和移除使用设置页，统一遵循完整模板所有权检查。
 
-依据：[Codex Hook 与原生信任](https://learn.chatgpt.com/docs/hooks)、[agy Hook 说明](https://www.agy.dev/docs/hooks/)、[OpenCode 1.19.0 插件发现源码](https://github.com/anomalyco/opencode/blob/v1.19.0/packages/opencode/src/config/plugin.ts)、[OpenCode 1.18.34 同一机制](https://github.com/anomalyco/opencode/blob/v1.18.34/packages/opencode/src/config/plugin.ts)。
+依据：[Codex Hook 与原生信任](https://learn.chatgpt.com/docs/hooks)、[agy Hook 说明](https://antigravity.google/docs/hooks)、[OpenCode 1.19.0 插件发现源码](https://github.com/anomalyco/opencode/blob/v1.19.0/packages/opencode/src/config/plugin.ts)、[OpenCode 1.18.34 同一机制](https://github.com/anomalyco/opencode/blob/v1.18.34/packages/opencode/src/config/plugin.ts)。
 
 DSH Test 不会创建临时 ACP Profile、启动 DSH 或对话、安装插件、调用模型、发送导航请求或改变阅读回执。通信确认使用内存中本次真实接收的 metadata，排除持久化历史和队列回放；Unix 探测仅连接并核对本用户 peer 与所选应用进程归属，不发送协议帧。支持健康查询的兼容桥可确认零会话连接；不支持健康查询的旧桥在没有新鲜 observation 时只能报告通信未确认，不能据此判断插件故障。此检查不验证全部 Client 气泡与导航功能。
 
@@ -160,7 +167,7 @@ DSH reads the selected shared DSH data directory, covering desktop and TUI clien
 using the DSH engine. Other data directories and independent TUI backends are
 outside that scope. Usage explicitly attributed to the Antigravity provider is
 displayed as agy once; other DSH usage remains DSH. Standalone agy CLI logs are not
-read. The Antigravity CLI integration does not imply desktop app compatibility.
+read. Standalone Antigravity desktop usage is also outside the collection scope.
 
 Codex rollouts, OpenCode usage metadata in its V1/V2 SQLite projections, DSH V4
 plain/zstd persistence and the Claude Code compatibility format are read locally.

@@ -6,7 +6,7 @@ struct BubbleSettingsView: View {
     var isPreviewOpen = false
     var onTogglePreview: () -> Void = {}
 
-    @ObservedObject private var settings = BubbleSettings.shared
+    @ObservedObject var settings = BubbleSettings.shared
     @ObservedObject private var pet = PetController.shared
     @ObservedObject private var idle = IdleSpeechSettings.shared
     @State private var customDraft = ""
@@ -34,6 +34,23 @@ struct BubbleSettingsView: View {
                 Picker("Read result retention", selection: $settings.readResultRetention) {
                     ForEach(retentionOptions, id: \.self) { value in Text(value.displayName).tag(value) }
                 }.accessibilityIdentifier("read-result-retention")
+                HStack {
+                    Text("Auto-clear unread tasks")
+                    Spacer()
+                    ColorSwitch(isOn: $settings.unreadAutoClearEnabled)
+                        .accessibilityIdentifier("unread-auto-clear-enabled")
+                        .accessibilityLabel("Auto-clear unread tasks")
+                        .accessibilityValue(settings.unreadAutoClearEnabled ? "On" : "Off")
+                }
+                if settings.unreadAutoClearEnabled {
+                    Picker("Auto-clear after", selection: $settings.unreadAutoClearDuration) {
+                        ForEach(UnreadAutoClearDuration.allCases, id: \.self) { value in
+                            Text(value.displayName).tag(value)
+                        }
+                    }
+                    .accessibilityIdentifier("unread-auto-clear-duration")
+                }
+                hint("Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list.")
                 HStack {
                     Text("Task bubble click-through")
                     Spacer()

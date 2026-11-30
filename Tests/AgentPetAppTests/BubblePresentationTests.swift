@@ -7,6 +7,15 @@ final class BubblePresentationTests: XCTestCase {
     private func session(_ kind: AgentKind, _ id: String, _ state: AgentState = .working) -> AgentSession {
         AgentSession(id: id, agentKind: kind, state: state, source: .hook, updatedAt: at)
     }
+    func testPreviouslySavedAntigravityBubbleTitleHidesTheRequestPrefix() {
+        var agy = session(.antigravity, "example-agy")
+        agy.title = "<USER_REQUEST> 检查桌面端配置"
+        XCTAssertEqual(BubblePresentation.Row(session: agy).titleText, "检查桌面端配置")
+
+        var codex = session(.codex, "example-codex")
+        codex.title = agy.title
+        XCTAssertEqual(BubblePresentation.Row(session: codex).titleText, agy.title)
+    }
     func testPiClickBecomesAvailableWithVerifiedAionUiBinding() {
         var pi = session(.pi, "pi:/synthetic/session.jsonl", .done)
         XCTAssertFalse(BubblePresentation.Row(session: pi).canFocusTerminal)

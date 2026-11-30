@@ -15,12 +15,13 @@ struct MenuContentView: View {
     /// Isolated layout fixtures must never populate the live daemon.
     var sessionsOverride: [AgentSession]? = nil
 
-    /// Show agents that are doing something or just finished. Idle and merely
-    /// `registered` (open but not working) sessions are hidden, so an idle
-    /// terminal doesn't sit in the list; they reappear the moment they work.
-    private var agents: [AgentSession] {
-        (sessionsOverride ?? daemon.sessions).filter { $0.state != .idle && $0.state != .registered }
+    /// Running and completed tasks appear in the menu. Idle or registered
+    /// sessions reappear when they begin working.
+    static func listedSessions(_ sessions: [AgentSession]) -> [AgentSession] {
+        sessions.filter { $0.state != .idle && $0.state != .registered }
     }
+
+    private var agents: [AgentSession] { Self.listedSessions(sessionsOverride ?? daemon.sessions) }
 
     var body: some View {
         VStack(spacing: 0) {

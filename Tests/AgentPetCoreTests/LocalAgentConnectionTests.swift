@@ -65,6 +65,77 @@ final class LocalAgentConnectionTests: XCTestCase {
         XCTAssertTrue(result.evidence.contains("ACP initialize"))
     }
 
+    func testAgyUsesOnlyIsolatedACPInitialize() throws {
+        let (root, executable) = try fixture("""
+        import json,os,pathlib,sys
+        cwd=pathlib.Path.cwd()
+        assert pathlib.Path(os.environ['HOME']).resolve() == cwd
+        assert pathlib.Path(os.environ['CFFIXED_USER_HOME']).resolve() == cwd
+        assert 'GEMINI_API_KEY' not in os.environ
+        if sys.argv[1:] == ['--version']: print('1.5.0');sys.exit(0)
+        assert sys.argv[1:6] == ['acp','--stdio','--disable-telemetry','--include-default-customizations=false','--gemini-dir']
+        assert pathlib.Path(sys.argv[6]).resolve() == cwd/'.gemini'
+        assert len(sys.argv)==9 and sys.argv[7]=='--log-file'
+        assert pathlib.Path(sys.argv[8]).resolve() == cwd/'agy-acp.log'
+        pathlib.Path(__file__).with_suffix('.root').write_text(str(cwd))
+        request=json.loads(sys.stdin.readline())
+        assert request['jsonrpc']=='2.0' and request['method']=='initialize'
+        assert request['params']['protocolVersion']==1
+        response={'jsonrpc':'2.0','id':'other','result':{'protocolVersion':1,'agentInfo':{'name':'Antigravity ACP Server'}}}
+        print(json.dumps(response),flush=True)
+        response['id']=request['id']
+        print(json.dumps(response),flush=True)
+        pathlib.Path(__file__).with_suffix('.stdin').write_text(sys.stdin.read())
+        """)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = LocalAgentConnectionTest(environment: ["HOME": root.path, "GEMINI_API_KEY": "must-not-inherit"],
+                                               executableOverrides: [.antigravity: executable])
+        let result = service.run(.antigravity, requestID: "agy-test-id", cancellation: .init())
+        XCTAssertEqual(result.status, .connected, "\(result)")
+        XCTAssertTrue(result.evidence.contains("ACP initialize · 1.5.0"))
+        XCTAssertTrue(result.evidence.contains("agy-test-id"))
+        let temporaryRoot = try String(contentsOf: root.appendingPathComponent("client.root"), encoding: .utf8)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporaryRoot))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("client.stdin"), encoding: .utf8), "")
+    }
+
+    func testAgyOldOrUnrecognizedVersionDoesNotStartACP() throws {
+        for version in ["1.4.12", "1.5.0-beta.1", "agy made-up"] {
+            let (root, executable) = try fixture("""
+            import pathlib,sys
+            if sys.argv[1:] == ['--version']: print('\(version)');sys.exit(0)
+            pathlib.Path(__file__).with_suffix('.acp').touch()
+            """)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let result = LocalAgentConnectionTest(executableOverrides: [.antigravity: executable])
+                .run(.antigravity, requestID: "agy", cancellation: .init())
+            XCTAssertEqual(result.status, .unsupported, "\(version): \(result)")
+            XCTAssertEqual(result.message, "connection.agyUnsupported")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("client.acp").path))
+        }
+    }
+
+    func testAgyRejectsWrongIDProtocolVersionOrMissingAgentIdentity() throws {
+        for (id, rpcVersion, version, agentInfo) in [
+            ("other", "2.0", "1", "{'name':'Antigravity'}"),
+            ("agy", "1.0", "1", "{'name':'Antigravity'}"),
+            ("agy", "2.0", "2", "{'name':'Antigravity'}"),
+            ("agy", "2.0", "True", "{'name':'Antigravity'}"),
+            ("agy", "2.0", "1", "{}"),
+        ] {
+            let (root, executable) = try fixture("""
+            import json,sys
+            if sys.argv[1:] == ['--version']: print('1.5.17');sys.exit(0)
+            sys.stdin.readline()
+            print(json.dumps({'jsonrpc':'\(rpcVersion)','id':'\(id)','result':{'protocolVersion':\(version),'agentInfo':\(agentInfo)}}),flush=True)
+            """)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let result = LocalAgentConnectionTest(executableOverrides: [.antigravity: executable])
+                .run(.antigravity, requestID: "agy", cancellation: .init())
+            XCTAssertEqual(result.status, .failed, "\(result)")
+        }
+    }
+
     func testWrongIDVersionOnlyAndMalformedOutputNeverPass() throws {
         for output in ["{'id':'other','result':{'userAgent':'codex'}}", "{'version':'0.163.0'}", "{'id':'test','result':{}}"] {
             let (root, executable) = try fixture("import json\nprint(json.dumps(\(output)),flush=True)\n")
@@ -115,7 +186,7 @@ final class LocalAgentConnectionTests: XCTestCase {
     }
 
     func testUnsupportedClientsDoNotStartAnyProcess() {
-        for kind: AgentKind in [.antigravity, .claude, .dsh] {
+        for kind: AgentKind in [.claude, .dsh] {
             let result = LocalAgentConnectionTest(executableOverrides: [kind: "/does/not/exist"]).run(kind, requestID: "test", cancellation: .init())
             XCTAssertEqual(result.status, .unsupported)
         }
@@ -140,5 +211,15 @@ final class LocalAgentConnectionTests: XCTestCase {
             print("NATIVE \(kind.rawValue): \(result.status) \(result.message) \(result.evidence)")
             XCTAssertEqual(result.status, .connected, "\(kind): \(result)")
         }
+    }
+
+    func testInstalledAgyWithoutInference() throws {
+        guard ProcessInfo.processInfo.environment["AGENTPET_NATIVE_CONNECTION_TEST"] == "1" else {
+            throw XCTSkip("Opt in to installed CLI interface checks")
+        }
+        let service = LocalAgentConnectionTest(home: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory(), timeout: 20)
+        let result = service.run(.antigravity, requestID: UUID().uuidString, cancellation: .init())
+        print("NATIVE agy: \(result.status) \(result.message) \(result.evidence)")
+        XCTAssertEqual(result.status, .connected, "\(result)")
     }
 }

@@ -50,7 +50,14 @@ public struct AgentEvent: Codable, Sendable, Equatable {
     /// Explicit per-invocation host provenance captured by the native Hook.
     /// nil is legacy/unknown; false is an independently launched invocation.
     public var antigravityFromDSH: Bool?
+    /// True when the native Hook came from the Antigravity Desktop app/data
+    /// root (`~/.gemini/antigravity`), false for CLI, nil when unknown.
+    public var antigravityDesktop: Bool?
     public var antigravityNewInvocation: Bool?
+    /// Native per-execution invocation counter from Antigravity `PreInvocation`.
+    public var antigravityInvocationNum: Int?
+    /// Native conversation step count at `PreInvocation` start (`initialNumSteps`).
+    public var antigravityInitialNumSteps: Int?
     /// Native lower bound for the currently reported invocation/tool step.
     public var antigravityStepFloor: Int?
     public var title: String?

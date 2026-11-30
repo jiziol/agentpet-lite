@@ -74,7 +74,10 @@ public struct CodexSourceContext: Sendable, Equatable {
 
 public struct AntigravitySourceContext: Sendable, Equatable {
     public var antigravityFromDSH: Bool? = nil
+    public var antigravityDesktop: Bool? = nil
     public var antigravityEventAt: Date? = nil
+    public var antigravityInvocationNum: Int? = nil
+    public var antigravityInitialNumSteps: Int? = nil
     public var antigravityStepFloor: Int? = nil
 }
 
