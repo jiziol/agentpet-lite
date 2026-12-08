@@ -16,8 +16,8 @@ if [[ -n "$LITE_SIGNER" && ( "$APP_NAME" != 'AgentPet Lite' || "$LITE_SIGNER" !=
 fi
 if [[ "$APP_NAME" == 'AgentPet Lite' ]]; then
   BUNDLE_ID='io.github.jiziol.agentpet-lite'
-  APP_VERSION='1.0.2'
-  BUILD_VERSION='1.0.2'
+  APP_VERSION='1.0.3'
+  BUILD_VERSION='1.0.3'
 else
   BUNDLE_ID='local.acerz.agentpet'
   APP_VERSION='1.17.1-local.209'

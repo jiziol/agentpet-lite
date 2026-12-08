@@ -955,4 +955,4 @@
 "30 minutes" = "30 minutes";
 "1 hour" = "1 hour";
 "3 hours" = "3 hours";
-"Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list." = "Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list.";
+"The shorter timer applies only to unread successes in the desktop bubble. All ended unread tasks disappear from task lists after 24 hours." = "The shorter timer applies only to unread successes in the desktop bubble. All ended unread tasks disappear from task lists after 24 hours.";

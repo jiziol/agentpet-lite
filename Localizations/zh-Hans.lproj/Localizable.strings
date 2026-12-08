@@ -955,4 +955,4 @@
 "30 minutes" = "30 分钟";
 "1 hour" = "1 小时";
 "3 hours" = "3 小时";
-"Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list." = "仅收起已确认成功且未读的桌面任务气泡；会话记录和未读状态仍保留在菜单栏任务列表中。";
+"The shorter timer applies only to unread successes in the desktop bubble. All ended unread tasks disappear from task lists after 24 hours." = "短时清理仅适用于桌面气泡中的未读成功任务。所有已结束的未读任务都会在 24 小时后从任务列表中收起。";

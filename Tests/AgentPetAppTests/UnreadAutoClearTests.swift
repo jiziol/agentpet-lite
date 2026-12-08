@@ -88,15 +88,15 @@ final class UnreadAutoClearPolicyTests: XCTestCase {
                 before.now = deadline
                 XCTAssertTrue(BubblePresentation.visible([s], settings: before).isEmpty, "\(kind) \(tier)")
 
-                // Disabled keeps it visible even far past deadline.
-                let disabled = BubblePresentation.Configuration(now: at.addingTimeInterval(100_000), unreadAutoClear: nil)
+                // Disabling the short timer keeps it visible until the day limit.
+                let disabled = BubblePresentation.Configuration(now: at.addingTimeInterval(4 * 3600), unreadAutoClear: nil)
                 XCTAssertEqual(BubblePresentation.visible([s], settings: disabled).map(\.id), [s.id])
             }
         }
     }
 
     func testProtectsUnknownFailedCancelledWorkingWaitingPendingApprovalChoiceAndMissingCompletionTime() {
-        let farFuture = at.addingTimeInterval(100_000)
+        let farFuture = at.addingTimeInterval(4 * 3600)
         let config = BubblePresentation.Configuration(now: farFuture, unreadAutoClear: .fifteenMinutes)
 
         // Unknown results: Claude, legacy Pi (nil result), DSH unknown, disconnected OpenCode/DSH.
@@ -144,6 +144,49 @@ final class UnreadAutoClearPolicyTests: XCTestCase {
         }
         // Cancelled is already not unread; unread auto-clear must not touch its deadline either.
         XCTAssertNil(BubblePresentation.unreadSuccessDeadline(codexCancelled, autoClear: .fifteenMinutes))
+    }
+
+    func testDayLimitHidesRestoredSuccessFailureAndUnknownAtSameDeadline() throws {
+        let success = completedUnread(.codex)
+        var failure = completedUnread(.opencode)
+        failure.opencodeTurnResult = .failed
+        // A metadata update must not renew the reminder.
+        failure.updatedAt = at.addingTimeInterval(23 * 3600)
+        var legacy = completedUnread(.pi)
+        legacy.piTurnResult = nil
+        legacy.turnEndedAt = nil
+
+        let snapshot = try JSONEncoder().encode([success, failure, legacy])
+        let restored = try JSONDecoder().decode([AgentSession].self, from: snapshot)
+        let deadline = at.addingTimeInterval(24 * 3600)
+        var settings = BubblePresentation.Configuration(now: deadline.addingTimeInterval(-0.001))
+        XCTAssertEqual(BubblePresentation.visible(restored, settings: settings).map(\.id), restored.map(\.id))
+        XCTAssertEqual(BubblePresentation.nextExpiryDeadline(restored, retention: .threeSeconds,
+                                                             unreadAutoClear: nil, now: settings.now), deadline)
+
+        settings.now = deadline
+        XCTAssertTrue(BubblePresentation.visible(restored, settings: settings).isEmpty)
+        XCTAssertTrue(restored.allSatisfy { $0.hasUnread && $0.readAt == nil })
+    }
+
+    func testDayLimitPreservesActiveAndPendingTasksAndExistingReadPreference() {
+        var working = completedUnread(.codex, id: "working")
+        working.state = .working
+        var waiting = completedUnread(.antigravity, id: "waiting")
+        waiting.state = .waiting
+        var approval = completedUnread(.codex, id: "approval")
+        approval.pendingApproval = .init(requestId: "req", toolName: "Bash", summary: "approve")
+        var question = completedUnread(.antigravity, id: "question")
+        question.humanRequests = [.init(id: "choice", kind: .choice, createdAt: at)]
+        var dsh = completedUnread(.dsh)
+        dsh.dsh?.pending = [.init(id: "reply", kind: .reply)]
+        var read = completedUnread(.opencode)
+        read.readThroughVersion = read.notificationVersion
+
+        let sessions = [working, waiting, approval, question, dsh, read]
+        let settings = BubblePresentation.Configuration(now: at.addingTimeInterval(2 * 86400),
+                                                         readResultRetention: .forever)
+        XCTAssertEqual(BubblePresentation.visible(sessions, settings: settings).map(\.id), sessions.map(\.id))
     }
 
     func testToggleAndDurationSwitchRecalculateImmediatelyAndRespectOriginalFilters() {
@@ -636,7 +679,7 @@ final class UnreadAutoClearPolicyTests: XCTestCase {
             "30 minutes",
             "1 hour",
             "3 hours",
-            "Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list.",
+            "The shorter timer applies only to unread successes in the desktop bubble. All ended unread tasks disappear from task lists after 24 hours.",
         ]
         for locale in ["en", "vi", "zh-Hans", "zh-Hant"] {
             let path = localizationsDir.appendingPathComponent("\(locale).lproj/Localizable.strings")

@@ -50,7 +50,7 @@ struct BubbleSettingsView: View {
                     }
                     .accessibilityIdentifier("unread-auto-clear-duration")
                 }
-                hint("Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list.")
+                hint("The shorter timer applies only to unread successes in the desktop bubble. All ended unread tasks disappear from task lists after 24 hours.")
                 HStack {
                     Text("Task bubble click-through")
                     Spacer()

@@ -187,7 +187,10 @@ final class AOHostPresentationTests: XCTestCase {
         lead.turnEndedAt = at; worker.turnEndedAt = at; worker.piTurnResult = .completed
         XCTAssertEqual(BubblePresentation.groups([lead, worker], settings: .init(now: at.addingTimeInterval(10))).count, 1,
                        "Course's completed unread replies must not disappear after three seconds")
-        XCTAssertNil(BubblePresentation.nextReadResultDeadline([lead, worker], retention: .forever, now: at))
+        let unreadDeadline = at.addingTimeInterval(24 * 3600)
+        XCTAssertEqual(BubblePresentation.nextExpiryDeadline([lead, worker], retention: .forever,
+                                                             unreadAutoClear: nil, now: at), unreadDeadline)
+        XCTAssertTrue(BubblePresentation.groups([lead, worker], settings: .init(now: unreadDeadline)).isEmpty)
         lead.readThroughVersion = lead.notificationVersion; worker.readThroughVersion = worker.notificationVersion
         lead.readAt = at.addingTimeInterval(10); worker.readAt = lead.readAt
         XCTAssertEqual(BubblePresentation.groups([lead, worker], settings: .init(now: at.addingTimeInterval(12.999), readResultRetention: .threeSeconds)).count, 1)

@@ -146,6 +146,19 @@ final class EndedTaskDismissalTests: XCTestCase {
         XCTAssertEqual(state.count, 0)
     }
 
+    func testRestoredDismissalStillHidesSameResultAfterSevenDays() throws {
+        var session = ended("old-failure", kind: .opencode, result: .failed)
+        var dismissal = EndedTaskDismissalState()
+        dismissal.dismiss([session], now: at)
+        let later = at.addingTimeInterval(30 * 86400)
+
+        dismissal = EndedTaskDismissalState(data: try XCTUnwrap(dismissal.encoded()))
+        XCTAssertTrue(dismissal.visible([session], now: later).isEmpty)
+
+        session.opencodeTurnID = "turn2"
+        XCTAssertEqual(dismissal.visible([session], now: later), [session])
+    }
+
     func testLargeBacklogClearsEveryEndedTaskAndSurvivesReload() throws {
         let backlog = (0..<600).map { ended("remote-\($0)") }
         var active = ended("still-working"); active.state = .working

@@ -941,4 +941,4 @@
 "30 minutes" = "30 phút";
 "1 hour" = "1 giờ";
 "3 hours" = "3 giờ";
-"Only hides unread confirmed-completed tasks from the desktop bubble. Sessions and unread status stay in the menu bar task list." = "Chỉ ẩn các tác vụ đã xác nhận hoàn thành và chưa đọc khỏi bong bóng trên màn hình. Phiên làm việc và trạng thái chưa đọc vẫn giữ trong danh sách trên thanh menu.";
+"The shorter timer applies only to unread successes in the desktop bubble. All ended unread tasks disappear from task lists after 24 hours." = "Thời gian dọn ngắn hơn chỉ áp dụng cho tác vụ thành công chưa đọc trong bong bóng trên màn hình. Mọi tác vụ đã kết thúc mà chưa đọc sẽ ẩn khỏi danh sách sau 24 giờ.";

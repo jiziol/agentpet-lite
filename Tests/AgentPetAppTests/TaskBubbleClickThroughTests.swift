@@ -265,7 +265,8 @@ final class TaskBubbleClickThroughCompactRenderTests: XCTestCase {
 
 @MainActor
 final class TaskBubbleClickThroughWindowTests: XCTestCase {
-    private let at = Date(timeIntervalSince1970: 2_000)
+    // Native windows evaluate expiry against the wall clock.
+    private let at = Date()
     private var settings: BubbleSettings { .shared }
     nonisolated private static let anchorsKey = "agentpet.petAnchors.v1"
     private nonisolated(unsafe) var savedAnchors: Any?
