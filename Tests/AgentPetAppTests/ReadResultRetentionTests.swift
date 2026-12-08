@@ -50,7 +50,9 @@ final class ReadResultRetentionTests: XCTestCase {
             waiting.humanRequests = []
             let config = BubblePresentation.Configuration(now: at.addingTimeInterval(10_000), readResultRetention: .immediately)
             XCTAssertEqual(BubblePresentation.visible([unread, working, waiting], settings: config).count, 3)
-            XCTAssertNil(BubblePresentation.nextReadResultDeadline([unread, working, waiting], retention: .fiveSeconds, now: at))
+            XCTAssertNil(BubblePresentation.readResultDeadline(unread, retention: .fiveSeconds))
+            XCTAssertEqual(BubblePresentation.nextExpiryDeadline([unread, working, waiting], retention: .fiveSeconds,
+                                                                 unreadAutoClear: nil, now: at), at.addingTimeInterval(24 * 3600))
         }
     }
 

@@ -67,8 +67,11 @@ struct EndedTaskDismissalState {
 
     mutating func visible(_ sessions: [AgentSession], now: Date) -> [AgentSession] {
         let before = records
+        let trackedIDs = Set(sessions.map(\.id))
+        // Retire old receipts only once their source row is gone. Otherwise
+        // a still-tracked result could reappear solely because time passed.
         records = records.filter { $0.value.clearedAt <= now.addingTimeInterval(2) &&
-            $0.value.clearedAt.addingTimeInterval(7 * 86400) > now }
+            (trackedIDs.contains($0.key) || $0.value.clearedAt.addingTimeInterval(7 * 86400) > now) }
         let visible = sessions.filter { session in
             guard let record = records[session.id] else { return true }
             let sameTurn: Bool

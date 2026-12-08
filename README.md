@@ -78,7 +78,7 @@ Codex 低额度和自然恢复提醒，把“还剩多少、什么时候恢复�
 你可以安装预编译 DMG，或从源码自行构建：
 
 - **方式一：安装预编译包（推荐）**<br>
-  打开下载的 `AgentPet-Lite-1.0.2-arm64.dmg`，把 **AgentPet Lite.app** 拖入 **访达 → 应用程序（Applications）**，弹出磁盘映像后，从应用程序文件夹启动。下载入口为本项目 [Releases](https://github.com/jiziol/agentpet-lite/releases)；核对同版 `.dmg.sha256`，若尚无对应安装附件，可按下方说明从源码构建。
+  打开下载的 `AgentPet-Lite-1.0.3-arm64.dmg`，把 **AgentPet Lite.app** 拖入 **访达 → 应用程序（Applications）**，弹出磁盘映像后，从应用程序文件夹启动。下载入口为本项目 [Releases](https://github.com/jiziol/agentpet-lite/releases)；核对同版 `.dmg.sha256`，若尚无对应安装附件，可按下方说明从源码构建。
 - **方式二：从源码构建**<br>
   需要完整 Xcode 与 Python 3.9+；已验证的工具链为 Xcode 26.3 / Swift 6.2.4，CI 使用同一版本。首次解析依赖需要联网。在项目根目录执行：
 
@@ -87,7 +87,7 @@ Codex 低额度和自然恢复提醒，把“还剩多少、什么时候恢复�
   AGENTPET_APP_NAME="AgentPet Lite" bash scripts/build-local.sh
   ```
 
-  产物为 `build/AgentPet Lite.app`，版本 `1.0.2`，Bundle ID 为 `io.github.jiziol.agentpet-lite`，数据目录为 `~/.agentpet-lite`。需要 DMG 时再执行 `python3 scripts/package-dmg.py`；脚本校验成功后保留 DMG 与 `.dmg.sha256`，移除重复的构建 `.app`，不修改已安装应用，也不自动安装、迁移或发布。
+  产物为 `build/AgentPet Lite.app`，版本 `1.0.3`，Bundle ID 为 `io.github.jiziol.agentpet-lite`，数据目录为 `~/.agentpet-lite`。需要 DMG 时再执行 `python3 scripts/package-dmg.py`；脚本校验成功后保留 DMG 与 `.dmg.sha256`，移除重复的构建 `.app`，不修改已安装应用，也不自动安装、迁移或发布。
 
 已有 AgentPet Local 数据的用户，请先按[迁移说明](docs/agent-integrations.md#从-local-迁移到-lite)操作，不要直接覆盖数据目录。
 
@@ -107,6 +107,7 @@ Codex 低额度和自然恢复提醒，把“还剩多少、什么时候恢复�
 ### 3. 开始使用（或先体验预览）
 
 - **日常编码**：正常使用已接入的 Agent 客户端，桌宠气泡会显示该来源提供的任务进度与公开回复。
+- **任务结果显示期限**：已结束的未读任务在任务列表中最多显示 24 小时。运行中或仍需回复、审批的任务继续显示。
 - **未读自动清理**：在 **设置 → 气泡 → 任务气泡** 中开启，可选 15 分钟、30 分钟、1 小时或 3 小时。默认关闭。到期只收起已成功完成且仍未读的任务气泡，会话和未读状态继续保留。
 - **外观调试**：在 **设置 → 气泡** 中打开 **模拟任务与气泡预览**，可随时调整展示效果与穿透状态；预览数据仅在内存中模拟，不写入任何真实会话。
 

@@ -51,6 +51,7 @@ final class AppDaemon: ObservableObject {
     private static let transportLog = Logger(subsystem: AgentPetPaths.bundleIdentifier, category: "event-transport")
 
     @Published private(set) var sessions: [AgentSession] = []
+    private var lastSortedSessions: [AgentSession] = []
     private(set) var dshLiveSignals = DSHLiveSignals()
 
     private let store: SessionStore = {
@@ -698,7 +699,7 @@ final class AppDaemon: ObservableObject {
         }
         store.prune(now: Date())
         let expiryReached = expiryScheduler.scheduledDeadline.map { Date() >= $0 } ?? false
-        guard store.sorted != sessions || expiryReached else { return }
+        guard store.sorted != lastSortedSessions || expiryReached else { return }
         refresh()
     }
 
@@ -723,8 +724,7 @@ final class AppDaemon: ObservableObject {
         store.doneToIdleAfter = max(30, retention.seconds ?? 30)
     }
 
-    private func scheduleReadResultExpiry() {
-        let now = Date()
+    private func scheduleReadResultExpiry(now: Date) {
         let deadline = BubblePresentation.nextExpiryDeadline(
             sessions,
             retention: BubbleSettings.shared.readResultRetention,
@@ -738,11 +738,15 @@ final class AppDaemon: ObservableObject {
     }
 
     private func refresh() {
-        let trackedSessions = store.sorted.filter { !$0.isCodexInternalTask }
+        lastSortedSessions = store.sorted
+        let trackedSessions = lastSortedSessions.filter { !$0.isCodexInternalTask }
         navigation.retain(Set(trackedSessions.map(\.id)))
         navigationMessages = navigationMessages.filter { key, _ in trackedSessions.contains { $0.id == key } }
         let dismissalRevision = endedDismissal.revision
-        sessions = endedDismissal.visible(trackedSessions, now: Date()).filter { !$0.isUnidentifiedCodexCompletion }
+        let now = Date()
+        sessions = endedDismissal.visible(trackedSessions, now: now).filter {
+            !$0.isUnidentifiedCodexCompletion && !BubblePresentation.isUnreadResultExpired($0, now: now)
+        }
         if endedDismissal.revision != dismissalRevision { saveEndedDismissal() }
         for session in store.sessions { resolveDSHAntigravityBackend(for: session) }
         for session in trackedSessions { resolveAionUiMetadata(for: session) }
@@ -752,7 +756,7 @@ final class AppDaemon: ObservableObject {
         teamVerificationWatchdog.retain(ids)
         codexPathBySession = codexPathBySession.filter { ids.contains($0.key) }
         lastLiveFeed = lastLiveFeed.filter { ids.contains($0.key) }
-        scheduleReadResultExpiry()
+        scheduleReadResultExpiry(now: now)
         PetController.shared.update(sessions: sessions)
         deliverOpencodeSpeech()
         StatusBarController.shared.updateStatus(sessions)

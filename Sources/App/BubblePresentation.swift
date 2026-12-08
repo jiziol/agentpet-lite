@@ -113,6 +113,27 @@ enum BubblePresentation {
         return true
     }
 
+    static func unreadResultDeadline(_ session: AgentSession, now: Date) -> Date? {
+        guard session.state == .done || session.state == .idle,
+              session.hasUnread, !session.hasAOUnread, !session.isAOPlaceholder,
+              session.pendingApproval == nil, (session.humanRequests ?? []).isEmpty,
+              session.dsh?.pending.isEmpty != false, !isHostWaiting(session) else { return nil }
+        if session.aoObservation?.isWorking == true, session.aoObservationIsCurrent(at: now) { return nil }
+
+        // Older snapshots can lack a native end time. Use the state transition
+        // before falling back to the last recorded update.
+        let timestamps = [session.turnEndedAt, session.dsh?.endedAt, session.stateSince, session.updatedAt]
+        let finishedAt = timestamps.compactMap { $0 }.first {
+            $0.timeIntervalSince1970.isFinite && $0 >= (session.turnStartedAt ?? .distantPast)
+        }
+        return finishedAt?.addingTimeInterval(24 * 60 * 60)
+    }
+
+    static func isUnreadResultExpired(_ session: AgentSession, now: Date) -> Bool {
+        guard let deadline = unreadResultDeadline(session, now: now) else { return false }
+        return now >= deadline
+    }
+
     /// Presentation-only expiry deadline for a confirmed-successful, still-unread
     /// task bubble. Starts from the turn's actual completion timestamp; records
     /// lacking a reliable completion time remain visible.
@@ -176,6 +197,7 @@ enum BubblePresentation {
                                    now: Date) -> Date? {
         let results = sessions.compactMap { readResultDeadline($0, retention: retention) }
         let unreadSuccesses = sessions.compactMap { unreadSuccessDeadline($0, autoClear: unreadAutoClear) }
+        let unreadResults = sessions.compactMap { unreadResultDeadline($0, now: now) }
         let projects = Dictionary(grouping: sessions.filter {
             !$0.isCodexInternalTask && !$0.isOpencodeSubagent && !$0.isDSHBackend
                 && $0.hostTeamScope?.host == .agentOrchestrator
@@ -185,7 +207,7 @@ enum BubblePresentation {
         }
         // Truly empty idle projects use a short deadline. Completed native
         // results remain until read or unread auto-clear, then use the configured deadline.
-        return (results + unreadSuccesses + idle).filter { $0 > now }.min()
+        return (results + unreadSuccesses + unreadResults + idle).filter { $0 > now }.min()
     }
 
     /// Quiet projects retire only after native results are read or auto-cleared.
@@ -318,6 +340,7 @@ enum BubblePresentation {
             .filter { !$0.isCodexInternalTask && !$0.isDSHBackend }
             .filter { settings.showDSHTUI || !$0.isDSHTUI }
             .filter { settings.showAgentOrchestratorTeams || !$0.isAOHostSession }
+            .filter { !isUnreadResultExpired($0, now: settings.now) }
         let teams = base.filter { $0.hostTeamScope != nil }
         let normal = base
             .filter { $0.hostTeamScope == nil }
