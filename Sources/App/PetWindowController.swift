@@ -845,12 +845,13 @@ final class PetWindowController: ObservableObject {
         let frame = NSRect(x: x, y: y, width: width, height: height)
         let speechHeightChanged = managed.lastTaskSpeechHeight != managed.model.speechHeight
         managed.lastTaskSpeechHeight = managed.model.speechHeight
-        if managed.lastTaskFrame != frame {
+        let previousFrame = managed.lastTaskFrame
+        if previousFrame != frame {
             managed.lastTaskFrame = frame
             // A changed speech stack moves its boundary immediately; keep its
             // companion in the same layout pass to avoid crossing that content.
-            // Unrelated position-only updates retain their existing transition.
-            if !speechHeightChanged && panel.frame.size == frame.size && panel.isVisible
+            // Compare layout requests: AppKit may round the applied window size.
+            if !speechHeightChanged && previousFrame?.size == frame.size && panel.isVisible
                 && PetController.shared.animationsEnabled && !managed.model.isAnimationDragging
                 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !managed.model.messagesTransitionHidden {
                 NSAnimationContext.runAnimationGroup { context in

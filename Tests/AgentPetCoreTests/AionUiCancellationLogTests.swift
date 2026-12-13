@@ -6,11 +6,19 @@ private final class AionCancelProbe: @unchecked Sendable {
     private let condition = NSCondition()
     private var signals: [AionUiCancellationSignal] = []
     private var checkpoints: [AionUiCancellationWatchCheckpoint] = []
+    private var registeredIDs: Set<UUID> = []
     func add(_ signal: AionUiCancellationSignal) {
         condition.lock(); signals.append(signal); condition.broadcast(); condition.unlock()
     }
     func record(_ checkpoint: AionUiCancellationWatchCheckpoint) {
-        condition.lock(); checkpoints.append(checkpoint); condition.broadcast(); condition.unlock()
+        condition.lock(); defer { condition.unlock() }
+        checkpoints.append(checkpoint)
+        switch checkpoint {
+        case .registered(_, _, let id): registeredIDs.insert(id)
+        case .cancelled(_, _, let id): registeredIDs.remove(id)
+        default: break
+        }
+        condition.broadcast()
     }
     var values: [AionUiCancellationSignal] { condition.lock(); defer { condition.unlock() }; return signals }
     var events: [AionUiCancellationWatchCheckpoint] { condition.lock(); defer { condition.unlock() }; return checkpoints }
@@ -35,13 +43,15 @@ private final class AionCancelProbe: @unchecked Sendable {
     }
     var activeIDs: Set<UUID> {
         condition.lock(); defer { condition.unlock() }
-        return checkpoints.reduce(into: Set<UUID>()) { ids, event in
-            switch event {
-            case .registered(_, _, let id): ids.insert(id)
-            case .cancelled(_, _, let id): ids.remove(id)
-            default: break
-            }
+        return registeredIDs
+    }
+    func waitForAllSourcesToClose() -> Bool {
+        let deadline = Date().addingTimeInterval(2)
+        condition.lock(); defer { condition.unlock() }
+        while !registeredIDs.isEmpty {
+            if !condition.wait(until: deadline) { return registeredIDs.isEmpty }
         }
+        return true
     }
 }
 
@@ -293,7 +303,7 @@ final class AionUiCancellationLogTests: XCTestCase {
     }
     private func stop(_ watcher: AionUiCancellationLogWatcher, probe: AionCancelProbe,
                       file: StaticString = #filePath, line: UInt = #line) {
-        let ids = probe.activeIDs; let mark = probe.mark
+        let mark = probe.mark
         watcher.retain(conversationIDs: [])
         XCTAssertTrue(probe.wait(after: mark) {
             if case .scanCompleted(let directories, let files, let contexts) = $0 {
@@ -301,13 +311,10 @@ final class AionUiCancellationLogTests: XCTestCase {
             }
             return false
         }, "Retain empty must finish clearing watcher state", file: file, line: line)
-        for id in ids {
-            XCTAssertTrue(probe.wait(after: mark) {
-                if case .cancelled(_, _, let actual) = $0 { return actual == id }
-                return false
-            }, "Source cancellation must close its descriptor", file: file, line: line)
-        }
-        XCTAssertEqual(probe.activeIDs, [], file: file, line: line)
+        // Once the scan has cleared the watcher, no new registrations can
+        // occur. Include sources that registered before the clear ran.
+        XCTAssertTrue(probe.waitForAllSourcesToClose(), "Every registered source must close its descriptor",
+                      file: file, line: line)
     }
     private func verifyLateLog(_ path: URL, probe: AionCancelProbe, expectedSignals: Int = 1) throws {
         let bytes = prefix() + acknowledgement() + Data([10]); let mark = probe.mark

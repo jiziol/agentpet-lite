@@ -16,7 +16,7 @@ final class PetEdgePeekControllerTests: XCTestCase {
         try TestIsolation.require()
     }
 
-    private func prepare() throws -> PetWindowController {
+    private func prepare(petID: String = "deepseek") throws -> PetWindowController {
         _ = NSApplication.shared
         key = "/r2-peek-\(UUID().uuidString)"
         savedSize = PetController.shared.petPoint
@@ -28,10 +28,10 @@ final class PetEdgePeekControllerTests: XCTestCase {
         asset = try XCTUnwrap(EdgePeekAsset.load(directory: directory))
         let controller = PetWindowController()
         self.controller = controller
-        let spec = PetWindowSpec(key: key, projectName: "r2", petID: "deepseek",
+        let spec = PetWindowSpec(key: key, projectName: "r2", petID: petID,
                                  sessionIDs: [], mood: .idle, count: 0)
         controller.sync(specs: [spec]) { _ in
-            .init(petID: "deepseek", mood: .idle, sessions: [], count: 0, chatLine: "")
+            .init(petID: petID, mood: .idle, sessions: [], count: 0, chatLine: "")
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         controller.peekAssetOverride = { [asset] _ in asset }
@@ -350,9 +350,11 @@ final class PetEdgePeekControllerTests: XCTestCase {
                                             missingSnapshot: Bool = false,
                                             fullyOutsideY: Bool = false,
                                             remainingVisible: CGFloat? = nil,
-                                            canvasDistance: Bool = false) throws {
-        try loadDefaultPack()
-        let controller = try prepare()
+                                            canvasDistance: Bool = false,
+                                            petID: String = "deepseek") throws {
+        let usesMovie = petID == "deepseek"
+        if usesMovie { try loadDefaultPack() }
+        let controller = try prepare(petID: petID)
         defer {
             controller.stop()
             PetEdgeStateStore().clear(forKey: key)
@@ -378,14 +380,17 @@ final class PetEdgePeekControllerTests: XCTestCase {
         body.setFrameOrigin(NSPoint(x: visible.midX - body.frame.width / 2,
                                     y: visible.midY - body.frame.height / 2))
         host.rootView.windowInteraction.dragBegan()
-        if !missingSnapshot && !missingAsset {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
-            XCTAssertNotNil(controller.preparedSnapshotForTesting(key: key))
+        if usesMovie && !missingSnapshot && !missingAsset {
+            XCTAssertTrue(NativeTestWait.until {
+                PetEdgeSnapshotter.rebased(controller.preparedSnapshotForTesting(key: key),
+                    model: model, dragSession: model.animationDragSession) != nil
+            }, "A current movie frame must be ready for the release")
         }
         let canvas = body.convertToScreen(marker.convert(marker.bounds, to: nil))
-        let content = PetEdgeSnapshotter.rebased(controller.preparedSnapshotForTesting(key: key),
+        let snapshot = PetEdgeSnapshotter.rebased(controller.preparedSnapshotForTesting(key: key),
             model: model, dragSession: model.animationDragSession)?.frame
-            ?? PetEdgeSnapshotter.captureStatic(model: model)?.frame ?? canvas
+            ?? PetEdgeSnapshotter.captureStatic(model: model)?.frame
+        let content = missingSnapshot || missingAsset ? (snapshot ?? canvas) : try XCTUnwrap(snapshot)
         let current = canvasDistance ? canvas : content
         let displacement = remainingVisible.map { current.width - $0 } ?? outward
         let x = side == .right ? visible.maxX - current.width + displacement : visible.minX - displacement
@@ -436,18 +441,40 @@ final class PetEdgePeekControllerTests: XCTestCase {
         }
     }
 
-    func testRightMouseUpSnapsAtNearInsidePartiallyOutsideAndAlmostInvisiblePositions() throws {
-        for outward: CGFloat in [-10.5, -10, -9.5, 25, 55] {
-            try releaseNormallyDraggedBody(side: .right, outward: outward)
+    private func checkMouseUpSnapPositions(side: PetEdgeSide) throws {
+        // Use one frame with fixed transparent padding for exact native edge
+        // positions. Movie sampling and recovery have their own assertions.
+        let id = "edge-snap-\(UUID().uuidString)"
+        let directory = URL(fileURLWithPath: AgentPetPaths.baseDir).appendingPathComponent("pets/\(id)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            ImagePetStore.shared.reload()
         }
-        try releaseNormallyDraggedBody(side: .right, outward: 0, remainingVisible: 2)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 120, height: 70,
+            bitsPerComponent: 8, bytesPerRow: 480, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(NSColor.blue.cgColor)
+        context.fill(CGRect(x: 34, y: 4, width: 52, height: 62))
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            .write(to: directory.appendingPathComponent("sheet.png"))
+        let manifest = ["id": id, "displayName": id, "spritesheetPath": "sheet.png", "spritesheetLayout": "single"]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: directory.appendingPathComponent("pet.json"))
+        ImagePetStore.shared.reload()
+        XCTAssertNotNil(ImagePetStore.shared.pack(id: id))
+        for outward: CGFloat in [-10.5, -10, -9.5, 25, 55] {
+            try releaseNormallyDraggedBody(side: side, outward: outward, petID: id)
+        }
+        try releaseNormallyDraggedBody(side: side, outward: 0, remainingVisible: 2, petID: id)
+    }
+
+    func testRightMouseUpSnapsAtNearInsidePartiallyOutsideAndAlmostInvisiblePositions() throws {
+        try checkMouseUpSnapPositions(side: .right)
     }
 
     func testLeftMouseUpSnapsAtNearInsidePartiallyOutsideAndAlmostInvisiblePositions() throws {
-        for outward: CGFloat in [-10.5, -10, -9.5, 25, 55] {
-            try releaseNormallyDraggedBody(side: .left, outward: outward)
-        }
-        try releaseNormallyDraggedBody(side: .left, outward: 0, remainingVisible: 2)
+        try checkMouseUpSnapPositions(side: .left)
     }
 
     func testOutwardMouseUpStillRecoversWhenCompletelyOutsideOrMediaUnavailable() throws {
@@ -722,9 +749,10 @@ final class PetEdgePeekControllerTests: XCTestCase {
         XCTAssertGreaterThan(abs(bodyDelta), 5, "The live body follows the cursor 1:1")
         XCTAssertEqual(overlay.frame.minX - overlayOrigin.x, bodyDelta, accuracy: 1.0,
                        "The expand funnel is a child of the moving body, not a fixed screen snapshot")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.45))
-        XCTAssertFalse(controller.isExpandTransitioningForTesting(key: key))
-        XCTAssertNil(controller.expandOverlayPanelForTesting(key: key))
+        XCTAssertTrue(NativeTestWait.until {
+            !controller.isExpandTransitioningForTesting(key: key)
+                && controller.expandOverlayPanelForTesting(key: key) == nil
+        }, "The expansion and handoff must finish while the drag is active")
         controller.handlePetClickEvent(event(.leftMouseUp, at: NSPoint(x: point.x - 12, y: point.y),
                                              in: panel))
         XCTAssertFalse(model.isAnimationDragging)

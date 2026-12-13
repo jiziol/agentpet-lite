@@ -791,15 +791,15 @@ final class UnreadAutoClearUITests: XCTestCase {
         settings.unreadAutoClearEnabled = true
         settings.unreadAutoClearDuration = .fifteenMinutes
 
-        let now = Date()
+        let finishedAt = Date()
         var session = AgentSession(id: "live-timer-bubble", agentKind: .codex, project: "/fixture/live",
                                    title: "Almost Expired", state: .done, message: "本轮已完成",
-                                   source: .hook, updatedAt: now.addingTimeInterval(-(900 - 0.25)))
+                                   source: .hook, updatedAt: finishedAt)
         session.codexTurnID = "turn-live"
         session.codexTurnResult = .completed
         session.notificationVersion = 1
-        session.turnStartedAt = now.addingTimeInterval(-950)
-        session.turnEndedAt = now.addingTimeInterval(-(900 - 0.25))
+        session.turnStartedAt = finishedAt.addingTimeInterval(-30)
+        session.turnEndedAt = finishedAt
 
         let model = PetWindowModel(key: "live-timer-test", petID: "whale", mood: .done, sessions: [session])
         let (window, host) = mountOffscreen(PetMessagesView(model: model))
@@ -807,19 +807,27 @@ final class UnreadAutoClearUITests: XCTestCase {
         XCTAssertTrue(PetMessagesView.hasContent(model))
         XCTAssertGreaterThan(host.fittingSize.height, 20)
 
+        // Window creation and the initial render are outside the expiry budget.
+        let now = Date()
+        let recentEnd = now.addingTimeInterval(0.25 - settings.unreadAutoClearDuration.seconds)
+        session.turnStartedAt = recentEnd.addingTimeInterval(-30)
+        session.turnEndedAt = recentEnd
+        model.sessions = [session]
         let scheduler = BubbleExpiryScheduler()
         let deadline = try XCTUnwrap(BubblePresentation.nextExpiryDeadline(
             [session], retention: settings.readResultRetention,
             unreadAutoClear: settings.effectiveUnreadAutoClear, now: now))
         let collapsed = expectation(description: "offscreen task bubble collapsed on real expiry timer")
-        scheduler.schedule(deadline: deadline, now: now) {
+        scheduler.schedule(deadline: deadline, now: Date()) {
             // Mirrors AppDaemon.refresh() pushing the same unchanged session array to PetWindowModel.
             model.sessions = [session]
             collapsed.fulfill()
         }
         wait(for: [collapsed], timeout: 2.0)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(NativeTestWait.until {
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height <= 1
+        }, "The timer refresh must remove the bubble layout")
         XCTAssertFalse(PetMessagesView.hasContent(model), "Bubble must collapse automatically on expiry with no new hooks/mouse/settings")
         XCTAssertEqual(host.fittingSize.height, 0, accuracy: 1)
         // Session itself and unread status stay intact.
