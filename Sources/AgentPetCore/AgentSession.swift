@@ -270,6 +270,9 @@ public struct AgentSession: Codable, Identifiable, Sendable, Equatable {
         let through: Date?
         switch codexInternalTaskKind {
         case "projectSuggestions", "desktopTransient": through = codexInternalTaskExitedAt
+        case "unpersistedLoopExited":
+            guard !isAOHostSession else { return false }
+            through = codexInternalTaskExitedAt
         case "aionUiTitle": through = codexInternalTaskObservedAt
         case "desktopProcessExited":
             guard !isAOHostSession, let observed = codexInternalTaskObservedAt,

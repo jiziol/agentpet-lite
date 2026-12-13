@@ -1,9 +1,9 @@
 import Foundation
 import CSQLite
 
-/// Narrow compatibility fallback for unpersisted internal tasks. Suggestions
-/// and disposable Desktop starts require a confirmed exit. Unpersisted Desktop
-/// forks and AionUi titles require their exact native creation span.
+/// Narrow compatibility fallback for unpersisted tasks. A native shutdown and
+/// loop exit can settle an anonymous task even when its creation span is missing.
+/// Unpersisted Desktop forks and AionUi titles require their exact native creation span.
 /// Unknown diagnostics never hide a conversation.
 public enum CodexInternalTaskEvidence {
     /// Retain the exact native source before diagnostic log rotation. This is
@@ -66,6 +66,7 @@ public enum CodexInternalTaskEvidence {
         let aionUiTitle: Bool
         let desktop: Bool
         let desktopFork: Bool
+        let shutdown: Bool
         let process: String
 
         var time: Date { Date(timeIntervalSince1970: Double(seconds) + Double(nanos) / 1_000_000_000) }
@@ -169,7 +170,7 @@ public enum CodexInternalTaskEvidence {
         let prefix = "session_loop{thread_id=\(id)}"
         let purpose = "text: \"# Overview\\n\\nGenerate 0 to 3 hyperpersonalized suggestions for what this user can do with Codex in this local project"
         let order = newest ? "DESC" : "ASC"
-        let limit = newest ? 1 : 32
+        let limit = newest ? 8 : 32
         // Only booleans, timestamps, row identity and bounded process metadata
         // leave SQLite. Neither submitted text nor tool output is returned.
         let sql = """
@@ -211,6 +212,11 @@ public enum CodexInternalTaskEvidence {
             AND instr(feedback_log_body, '}:') BETWEEN 1 AND 4096
             AND instr(substr(feedback_log_body, 1, instr(feedback_log_body, '}:')), ' rpc.method="thread/fork" ') > 0
             AND instr(substr(feedback_log_body, 1, instr(feedback_log_body, '}:')), ' app_server.client_name="Codex Desktop" ') > 0
+            THEN 1 ELSE 0 END,
+          CASE WHEN target = 'codex_core::session::handlers'
+            AND length(feedback_log_body) = length(?5) + 36 + length(?6)
+            AND substr(feedback_log_body, 1, length(?5)) = ?5
+            AND substr(feedback_log_body, -length(?6)) = ?6
             THEN 1 ELSE 0 END
         FROM logs INDEXED BY idx_logs_thread_id_ts WHERE thread_id = ?1
         ORDER BY ts \(order), ts_nanos \(order), id \(order) LIMIT \(limit)
@@ -220,6 +226,9 @@ public enum CodexInternalTaskEvidence {
         defer { sqlite3_finalize(statement) }
         bind(id, to: statement, at: 1); bind(prefix, to: statement, at: 2)
         bind(purpose, to: statement, at: 3); bind(prefix + ": Agent loop exited", to: statement, at: 4)
+        bind(prefix + #":submission_dispatch{otel.name="op.dispatch.shutdown" submission.id=""#,
+             to: statement, at: 5)
+        bind(#"" codex.op="shutdown"}: Shutting down Codex instance"#, to: statement, at: 6)
         var result: [Row] = []
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW, result.count < limit {
@@ -234,7 +243,8 @@ public enum CodexInternalTaskEvidence {
                 exited: sqlite3_column_int(statement, 5) == 1,
                 aionUiTitle: sqlite3_column_int(statement, 7) == 1,
                 desktop: sqlite3_column_int(statement, 8) == 1,
-                desktopFork: sqlite3_column_int(statement, 9) == 1, process: String(cString: process)))
+                desktopFork: sqlite3_column_int(statement, 9) == 1,
+                shutdown: sqlite3_column_int(statement, 10) == 1, process: String(cString: process)))
             status = sqlite3_step(statement)
         }
         return status == SQLITE_DONE ? result : nil
@@ -246,15 +256,16 @@ public enum CodexInternalTaskEvidence {
         guard UUID(uuidString: sessionID) != nil, now.timeIntervalSince1970.isFinite,
               let state = database(home: home, prefix: "state_"),
               withDatabase(state, { hasNoNativeThread(sessionID, db: $0) }) == true else { return nil }
-        var beginning: [Row] = [], latest: Row?
+        var beginning: [Row] = [], recent: [Row] = []
         if let logs = database(home: home, prefix: "logs_") {
-            guard let snapshot = withDatabase(logs, { db -> ([Row], Row?)? in
+            guard let snapshot = withDatabase(logs, { db -> ([Row], [Row])? in
                 guard indexedLogs(db), let start = rows(sessionID, db: db, newest: false),
                       let end = rows(sessionID, db: db, newest: true) else { return nil }
-                return (start, end.first)
+                return (start, end)
             }) else { return nil }
-            (beginning, latest) = snapshot
+            (beginning, recent) = snapshot
         }
+        let latest = recent.first
         func ownerRecord(_ source: DesktopSource) -> Record? {
             guard source.isValid(sessionID: sessionID, home: home, at: now), let pid = source.pid else { return nil }
             // A live/reused PID, EPERM or an unknown probe cannot hide a task.
@@ -285,6 +296,14 @@ public enum CodexInternalTaskEvidence {
                 // Desktop creation span + exact final process exit + two absent
                 // thread checks identify a disposable desktop run, not its purpose.
                 kind = "desktopTransient"; exit = last.time
+            } else if last.exited,
+                      let shutdown = recent.dropFirst().first(where: { $0.shutdown || $0.turnInput || $0.exited }),
+                      shutdown.shutdown, first.precedes(shutdown),
+                      beginning.allSatisfy({ $0.process == first.process }),
+                      recent.allSatisfy({ $0.process == first.process }) {
+                // Shutdown and the final exit refer to this task's loop, even
+                // when the shared Codex process continues to serve other tasks.
+                kind = "unpersistedLoopExited"; exit = last.time
             } else if beginning.allSatisfy({ $0.process == first.process }),
                       beginning.contains(where: { $0.desktop && $0.process == first.process && $0.time <= now }) {
                 record = ownerRecord(DesktopSource(sessionID: sessionID, home: home,

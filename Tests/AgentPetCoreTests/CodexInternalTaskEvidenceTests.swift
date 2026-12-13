@@ -64,6 +64,10 @@ final class CodexInternalTaskEvidenceTests: XCTestCase {
 
     private func exit(id: String? = nil) -> String { "session_loop{thread_id=\(id ?? self.id)}: Agent loop exited" }
 
+    private var redactedInput: String {
+        "session_loop{thread_id=\(id)}: Submission thread_id=\(id) operation=\"turn_input\" parent_turn_id=None op=TurnInput { requested_settings: ThreadSettingsOverrides { approval_policy: None } }"
+    }
+
     private func titleSource(client: String = "aionui-title", method: String = "thread/start") -> String {
         "app_server.request{otel.kind=\"server\" rpc.method=\"\(method)\" rpc.transport=\"stdio\" app_server.client_name=\"\(client)\" app_server.client_version=\"1\"}:app_server.thread_start.create_thread{}: fixture snapshot ready"
     }
@@ -120,10 +124,9 @@ final class CodexInternalTaskEvidenceTests: XCTestCase {
     }
 
     func testRedactedDesktopTransientRequiresExactFinalExitAndAbsentNativeThread() throws {
-        let modern = "session_loop{thread_id=\(id)}: Submission thread_id=\(id) operation=\"turn_input\" parent_turn_id=None op=TurnInput { requested_settings: ThreadSettingsOverrides { approval_policy: None } }"
         for variant in ["valid", "running", "later", "otherProcess", "normalThread", "cli", "promptQuote"] {
             let f = try Fixture()
-            try f.row(id: id, time: 1_792_199_900, body: modern)
+            try f.row(id: id, time: 1_792_199_900, body: redactedInput)
             let client = variant == "cli" ? "codex-cli" : "Codex Desktop"
             let span = variant == "promptQuote" ? input(text: titleSource(client: client)) : titleSource(client: client)
             try f.row(id: id, time: 1_792_199_901, body: span, target: "codex_core::shell_snapshot")
@@ -135,6 +138,37 @@ final class CodexInternalTaskEvidenceTests: XCTestCase {
             let record = CodexInternalTaskEvidence.read(sessionID: id, home: f.home.path, now: instant)
             if variant == "valid" { XCTAssertEqual(record?.kind, "desktopTransient"); XCTAssertNotNil(record?.exitedAt) }
             else { XCTAssertNil(record, variant) }
+        }
+    }
+
+    func testUnpersistedLoopExitWithoutCreationSpanRequiresNativeShutdown() throws {
+        let shutdown = "session_loop{thread_id=\(id)}:submission_dispatch{otel.name=\"op.dispatch.shutdown\" submission.id=\"\(adjacent)\" codex.op=\"shutdown\"}: Shutting down Codex instance"
+        for variant in ["confirmed", "noShutdown", "noExit", "wrongTarget", "wrongThread", "otherProcess", "newTurn", "laterLog", "savedThread"] {
+            let f = try Fixture()
+            try f.row(id: id, time: 1_792_199_900, body: redactedInput)
+            // The shutdown can fall outside the bounded beginning of the log.
+            for offset in 1...32 {
+                try f.row(id: id, time: 1_792_199_900 + Int64(offset), body: "tool activity")
+            }
+            if variant != "noShutdown" {
+                let body = variant == "wrongThread" ? shutdown.replacingOccurrences(of: id, with: adjacent) : shutdown
+                try f.row(id: id, time: 1_792_199_940, body: body,
+                          target: variant == "wrongTarget" ? "fixture::output" : "codex_core::session::handlers",
+                          process: variant == "otherProcess" ? "another-process" : "fixture-process")
+            }
+            if variant == "newTurn" {
+                try f.row(id: id, time: 1_792_199_945, body: input(text: "New turn"))
+            }
+            if variant != "noExit" { try f.row(id: id, time: 1_792_199_950, body: exit()) }
+            if variant == "laterLog" { try f.row(id: id, time: 1_792_199_960, body: "new activity") }
+            if variant == "savedThread" { try f.normalThread(id: id) }
+            let record = CodexInternalTaskEvidence.read(sessionID: id, home: f.home.path, now: instant)
+            if variant == "confirmed" {
+                XCTAssertEqual(record?.kind, "unpersistedLoopExited")
+                XCTAssertEqual(record?.exitedAt, Date(timeIntervalSince1970: 1_792_199_950))
+            } else {
+                XCTAssertNil(record, variant)
+            }
         }
     }
 

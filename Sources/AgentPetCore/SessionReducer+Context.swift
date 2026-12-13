@@ -10,7 +10,7 @@ extension SessionReducer {
         guard var session = byID[expected.id], session.agentKind == .codex,
               expected.agentKind == .codex, session.createdAt == expected.createdAt,
               evidence.sessionID == session.id, UUID(uuidString: session.id) != nil,
-              ["projectSuggestions", "aionUiTitle", "desktopTransient", "desktopSideConversation",
+              ["projectSuggestions", "aionUiTitle", "desktopTransient", "unpersistedLoopExited", "desktopSideConversation",
                "desktopTransientCandidate", "desktopProcessExited"].contains(evidence.kind), evidence.home.hasPrefix("/"),
               let home = expected.codexHome, home == session.codexHome, home == evidence.home,
               expected.title == nil, session.title == nil,
@@ -24,6 +24,7 @@ extension SessionReducer {
                 (expected.pendingApproval == nil && session.pendingApproval == nil &&
                  (expected.humanRequests ?? []).isEmpty && (session.humanRequests ?? []).isEmpty)),
               evidence.observedAt.timeIntervalSince1970.isFinite else { return false }
+        if evidence.kind == "unpersistedLoopExited", expected.isAOHostSession || session.isAOHostSession { return false }
         if evidence.kind == "desktopSideConversation" {
             // This is session identity, independent of later tool/turn activity.
             // A concurrent native metadata lookup still fences it above.

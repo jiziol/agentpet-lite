@@ -234,7 +234,7 @@ final class CodexInternalTaskStateTests: XCTestCase {
     }
 
     func testPositiveEvidenceChangesOnlyDiagnosticFieldsAndKeepsSnapshotEligibility() throws {
-        for kind in ["projectSuggestions", "desktopTransient"] {
+        for kind in ["projectSuggestions", "desktopTransient", "unpersistedLoopExited"] {
             let (reducer, before) = fixture()
             XCTAssertTrue(reducer.applyCodexInternalTaskEvidence(expected: before, evidence: evidence(kind: kind)))
             var after = try XCTUnwrap(reducer.session(id: id))
@@ -248,6 +248,23 @@ final class CodexInternalTaskStateTests: XCTestCase {
             after.codexInternalTaskExitedAt = nil
             XCTAssertEqual(after, before, "Classification must not manufacture state, result, timing, notification, or read changes")
         }
+    }
+
+    func testUnpersistedLoopExitYieldsToNewActivityOrInteractiveHost() throws {
+        let ended = evidence(kind: "unpersistedLoopExited")
+        let binding = AOBinding(sessionID: "worker", projectID: "project", agentKind: .codex,
+                                origin: .hookEnvironment, boundAt: date(12))
+        let (boundReducer, bound) = fixture { $0.aoBinding = binding }
+        XCTAssertFalse(boundReducer.applyCodexInternalTaskEvidence(expected: bound, evidence: ended))
+
+        let (reducer, before) = fixture()
+        XCTAssertTrue(reducer.applyCodexInternalTaskEvidence(expected: before, evidence: ended))
+        var marked = try XCTUnwrap(reducer.session(id: id))
+        marked.aoBinding = binding
+        XCTAssertFalse(marked.isCodexInternalTask)
+        _ = reducer.applyHook(event(at: 30), now: date(30))
+        XCTAssertFalse(try XCTUnwrap(reducer.session(id: id)).isCodexInternalTask)
+        XCTAssertFalse(reducer.applyCodexInternalTaskEvidence(expected: before, evidence: ended))
     }
 
     func testDuplicateAndOlderEvidenceCannotEraseOrRewindTheDiagnostic() throws {

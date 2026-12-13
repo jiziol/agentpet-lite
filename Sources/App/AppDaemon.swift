@@ -40,6 +40,32 @@ final class BubbleExpiryScheduler {
     }
 }
 
+/// Only defer a newly submitted, unidentified Hook while native metadata catches up.
+struct CodexBubbleStart {
+    static let limit: TimeInterval = 16
+    let instance: SessionInstance
+    let submitted: Date
+
+    init?(_ session: AgentSession, now: Date) {
+        guard let start = session.turnStartedAt, start == session.updatedAt,
+              start <= now, now.timeIntervalSince(start) < Self.limit,
+              session.codexHome != nil, UUID(uuidString: session.id) != nil else { return nil }
+        instance = SessionInstance(session)
+        submitted = start
+        guard holds(session) else { return nil }
+    }
+
+    func holds(_ session: AgentSession) -> Bool {
+        instance.matches(session) && session.agentKind == .codex && session.state == .working &&
+            session.updatedAt == submitted && session.turnStartedAt == submitted &&
+            session.title == nil && session.codexHasNativeThreadRecord != true &&
+            !session.codexDesktop && session.codexTurnID == nil && !session.isCodexInternalTask &&
+            session.terminalProgram == nil && session.terminalTTY == nil && session.terminalFocusURL == nil &&
+            !session.isAOHostSession && session.validAionUiConversation == nil &&
+            session.pendingApproval == nil && (session.humanRequests ?? []).isEmpty && !session.hasUnread
+    }
+}
+
 /// Owns the live session state inside the running app: starts the socket
 /// server, drains any queued events on launch, applies incoming events and
 /// prunes stale ones, and publishes a display-ordered list to the UI.
@@ -52,6 +78,7 @@ final class AppDaemon: ObservableObject {
 
     @Published private(set) var sessions: [AgentSession] = []
     private var lastSortedSessions: [AgentSession] = []
+    private var codexStarts: [String: CodexBubbleStart] = [:]
     private(set) var dshLiveSignals = DSHLiveSignals()
 
     private let store: SessionStore = {
@@ -173,6 +200,7 @@ final class AppDaemon: ObservableObject {
         dshSpeechInbox.clear(); dshSpeech.reset(enabled: false, now: Date())
         pruneTimer?.invalidate(); pruneTimer = nil
         expiryScheduler.invalidate()
+        codexStarts.removeAll()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -628,17 +656,52 @@ final class AppDaemon: ObservableObject {
         })
     }
 
+    private func deferAnonymousStart(_ session: AgentSession) {
+        guard let start = CodexBubbleStart(session, now: Date()),
+              let home = session.codexHome, codexStarts[session.id] == nil else { return }
+        let id = session.id
+        codexStarts[id] = start
+        Task { [weak self] in
+            // Retry early for new chats and check the native exit before releasing
+            // a still-unidentified task. Never extend the window on refresh.
+            for offset in [0.2, 0.6, 1.5, 3, 6, 10, 13, CodexBubbleStart.limit] {
+                let delay = start.submitted.addingTimeInterval(offset).timeIntervalSinceNow
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard let self, self.isRunning, self.codexStarts[id]?.submitted == start.submitted,
+                      let current = self.store.session(id: id), start.holds(current) else { return }
+                if offset < CodexBubbleStart.limit {
+                    self.readCodexThread(current, home: home, force: true)
+                    continue
+                }
+                let evidence = await Task.detached(priority: .utility) {
+                    CodexInternalTaskEvidence.read(sessionID: id, home: home)
+                }.value
+                guard self.isRunning, self.codexStarts[id]?.submitted == start.submitted else { return }
+                if let evidence { _ = self.store.applyCodexInternalTaskEvidence(expected: current, evidence: evidence) }
+                self.codexStarts.removeValue(forKey: id)
+                self.refresh()
+            }
+        }
+    }
+
     private func resolveCodexMetadata(for event: AgentEvent) {
         guard let session = store.session(id: event.sessionId) else { return }
+        if event.eventName == "UserPromptSubmit" || event.eventName == "Restore" {
+            deferAnonymousStart(session)
+        }
         resolveCodexInternalTask(for: session, force: event.eventName == "UserPromptSubmit")
-        let home = event.codexHome ?? CodexMetadata.defaultHome
-        metadata.read(session, purpose: "codex", interval: 5, force: event.eventName == "Stop", load: {
-            CodexMetadata.read(sessionID: event.sessionId, home: home)
+        readCodexThread(session, home: event.codexHome ?? CodexMetadata.defaultHome,
+                        force: event.eventName == "Stop" || codexStarts[session.id] != nil)
+    }
+
+    private func readCodexThread(_ session: AgentSession, home: String, force: Bool) {
+        metadata.read(session, purpose: "codex", interval: 5, force: force, load: {
+            CodexMetadata.read(sessionID: session.id, home: home)
         }, apply: { [weak self] record in
             guard let self else { return }
-            self.store.updateCodexMetadata(id: event.sessionId, record: record, home: home)
-            if let path = record.rolloutPath, let current = self.store.session(id: event.sessionId) {
-                self.codexPathBySession[event.sessionId] = path
+            self.store.updateCodexMetadata(id: session.id, record: record, home: home)
+            if let path = record.rolloutPath, let current = self.store.session(id: session.id) {
+                self.codexPathBySession[session.id] = path
                 self.observation.watchCodex(current, path: path)
             }
             self.refresh()
@@ -744,8 +807,12 @@ final class AppDaemon: ObservableObject {
         navigationMessages = navigationMessages.filter { key, _ in trackedSessions.contains { $0.id == key } }
         let dismissalRevision = endedDismissal.revision
         let now = Date()
+        codexStarts = codexStarts.filter { id, start in
+            guard let current = store.session(id: id) else { return false }
+            return start.holds(current)
+        }
         sessions = endedDismissal.visible(trackedSessions, now: now).filter {
-            !$0.isUnidentifiedCodexCompletion && !BubblePresentation.isUnreadResultExpired($0, now: now)
+            codexStarts[$0.id] == nil && !$0.isUnidentifiedCodexCompletion && !BubblePresentation.isUnreadResultExpired($0, now: now)
         }
         if endedDismissal.revision != dismissalRevision { saveEndedDismissal() }
         for session in store.sessions { resolveDSHAntigravityBackend(for: session) }

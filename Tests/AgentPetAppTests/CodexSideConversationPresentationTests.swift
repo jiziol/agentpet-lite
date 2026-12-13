@@ -3,6 +3,39 @@ import XCTest
 @testable import agentpet
 
 final class CodexSideConversationPresentationTests: XCTestCase {
+    func testAnonymousStartYieldsImmediatelyToRealActivityAndExpiresOnRestore() throws {
+        let now = Date()
+        var session = AgentSession(id: UUID().uuidString, agentKind: .codex, state: .working,
+                                   source: .hook, updatedAt: now, createdAt: now)
+        session.codexHome = "/synthetic/codex"
+        session.turnStartedAt = now
+        let start = try XCTUnwrap(CodexBubbleStart(session, now: now))
+        XCTAssertTrue(start.holds(session))
+        XCTAssertNil(CodexBubbleStart(session, now: now.addingTimeInterval(16)))
+        let signals: [(inout AgentSession) -> Void] = [
+            { $0.codexHasNativeThreadRecord = true }, { $0.codexDesktop = true },
+            { $0.title = "Chat" }, { $0.codexTurnID = "turn" },
+            { $0.terminalProgram = "Terminal" }, { $0.terminalTTY = "/dev/ttys001" },
+            { $0.terminalFocusURL = "terminal://session" },
+            { $0.updatedAt = now.addingTimeInterval(0.01) },
+            { $0.state = .waiting }, { $0.state = .done },
+            { $0.pendingApproval = .init(requestId: "request", toolName: "tool", summary: "approval") },
+            { $0.humanRequests = [.init(id: "question", kind: .choice, createdAt: now)] },
+            { $0.aoBinding = .init(sessionID: "worker", projectID: "project", agentKind: .codex,
+                                   origin: .hookEnvironment, boundAt: now) }
+        ]
+        for signal in signals {
+            var real = session
+            signal(&real)
+            XCTAssertFalse(start.holds(real))
+            XCTAssertNil(CodexBubbleStart(real, now: now))
+        }
+        session.codexInternalTaskKind = "unpersistedLoopExited"
+        session.codexInternalTaskExitedAt = now.addingTimeInterval(5)
+        XCTAssertFalse(start.holds(session))
+        XCTAssertTrue(BubblePresentation.visible([session], settings: .init()).isEmpty)
+    }
+
     func testMissingExitLogFiltersOnlyConfirmedDesktopOwnerAndPreservesNormalCodex() {
         let at = Date(timeIntervalSince1970: 1_792_200_000)
         var internalTask = AgentSession(id: UUID().uuidString, agentKind: .codex, state: .working,
