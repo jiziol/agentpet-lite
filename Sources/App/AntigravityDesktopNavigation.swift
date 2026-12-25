@@ -15,7 +15,8 @@ enum AntigravityDesktopNavigation {
         let sessionID: UUID?
 
         init?(_ url: URL) {
-            guard url.scheme == "https", url.host == "127.0.0.1", let port = url.port,
+            guard url.scheme == "http" || url.scheme == "https",
+                  url.host == "127.0.0.1", let port = url.port,
                   (1...65535).contains(port), url.user == nil, url.password == nil,
                   url.fragment == nil else { return nil }
             self.port = port
@@ -175,9 +176,13 @@ enum AntigravityDesktopNavigation {
 
     private static func sidebarLink(in area: AXUIElement, target: UUID, port: Int) -> AXUIElement? {
         // Restrict link presses to the host page's designated sidebar.
-        let sidebars = matchingNodes(in: area, limit: 2) {
-            attribute($0, kAXDescriptionAttribute) as? String == "Sidebar"
-                || attribute($0, kAXTitleAttribute) as? String == "Sidebar"
+        let sidebars = matchingNodes(in: area, limit: 2) { node in
+            isSidebarContainer(
+                description: attribute(node, kAXDescriptionAttribute) as? String,
+                title: attribute(node, kAXTitleAttribute) as? String,
+                subrole: attribute(node, kAXSubroleAttribute) as? String,
+                domClasses: attribute(node, "AXDOMClassList") as? [String] ?? []
+            )
         }
         guard sidebars.count == 1, let sidebar = sidebars.first else { return nil }
         let links = matchingNodes(in: sidebar, limit: 2) { node in
@@ -185,6 +190,13 @@ enum AntigravityDesktopNavigation {
             return link.represents(target, port: port)
         }
         return links.count == 1 ? links.first : nil
+    }
+
+    static func isSidebarContainer(description: String?, title: String?, subrole: String?, domClasses: [String]) -> Bool {
+        let labels: Set<String> = ["Sidebar", "边栏", "侧边栏", "邊欄"]
+        if let description, labels.contains(description) { return true }
+        if let title, labels.contains(title) { return true }
+        return subrole == "AXLandmarkNavigation" && domClasses.contains("bg-sidebar")
     }
 
     private static func hostPage(in window: AXUIElement) -> (area: AXUIElement, route: Route)? {

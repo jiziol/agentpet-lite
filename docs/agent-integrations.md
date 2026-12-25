@@ -50,7 +50,7 @@ Test 按客户端选择测试对象：Codex／agy／OpenCode／Pi 使用临时�
 
 ### Antigravity 桌面 App
 
-已在 Antigravity 2.36.0 核对普通任务状态、模型、会话标题和气泡跳转。桌面端单选与多选会显示「等待你的选择」，提交答案后继续跟踪当前回合。点击气泡时，Lite 在运行中的 Antigravity 窗口按会话 ID 定位并确认目标。目标需已打开或显示在侧栏，macOS「隐私与安全性 → 辅助功能」需允许 AgentPet Lite。ad-hoc 签名变化后，macOS 可能要求为新构建重新授权。
+已在 Antigravity 2.36.0 与 2.43.1 核对普通任务状态、模型、会话标题和气泡跳转（兼容本地 `http` / `https` 会话路由与英文、中文或 `AXLandmarkNavigation` 侧栏容器）。桌面端单选与多选会显示「等待你的选择」，提交答案后继续跟踪当前回合。点击气泡时，Lite 在运行中的 Antigravity 窗口按会话 ID 定位并确认目标。目标需已打开或显示在侧栏，macOS「隐私与安全性 → 辅助功能」需允许 AgentPet Lite。ad-hoc 签名变化后，macOS 可能要求为新构建重新授权。
 
 设置里的 Antigravity **Test** 使用本机 `agy acp`，验证范围见上表。独立 Antigravity 用量仍在当前 Token 采集范围之外。
 

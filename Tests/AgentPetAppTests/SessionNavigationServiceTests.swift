@@ -378,21 +378,33 @@ final class SessionNavigationServiceTests: XCTestCase {
 
     func testAntigravityDesktopRouteOnlyParsesAnExactNativeConversationURL() throws {
         let id = "00000000-0000-4000-8000-000000000005"
-        let target = try XCTUnwrap(URL(string: "https://127.0.0.1:54321/c/\(id)?project=outside-of-project"))
-        XCTAssertEqual(AntigravityDesktopNavigation.Route(target)?.sessionID, UUID(uuidString: id))
-        XCTAssertEqual(AntigravityDesktopNavigation.Route(target)?.port, 54321)
-        let route = try XCTUnwrap(AntigravityDesktopNavigation.Route(target))
         let session = try XCTUnwrap(UUID(uuidString: id))
-        XCTAssertTrue(route.represents(session, port: 54321))
-        XCTAssertFalse(route.represents(session, port: 54322))
-        XCTAssertFalse(route.represents(UUID(), port: 54321))
-        let home = try XCTUnwrap(URL(string: "https://127.0.0.1:54321/"))
-        XCTAssertNil(try XCTUnwrap(AntigravityDesktopNavigation.Route(home)).sessionID)
-        for url in ["https://example.test:54321/c/\(id)", "http://127.0.0.1:54321/c/\(id)",
+        for scheme in ["https", "http"] {
+            let target = try XCTUnwrap(URL(string: "\(scheme)://127.0.0.1:54321/c/\(id)?project=outside-of-project"))
+            let route = try XCTUnwrap(AntigravityDesktopNavigation.Route(target))
+            XCTAssertEqual(route.sessionID, session)
+            XCTAssertEqual(route.port, 54321)
+            XCTAssertTrue(route.represents(session, port: 54321))
+            XCTAssertFalse(route.represents(session, port: 54322))
+            XCTAssertFalse(route.represents(UUID(), port: 54321))
+            let home = try XCTUnwrap(URL(string: "\(scheme)://127.0.0.1:54321/"))
+            XCTAssertNil(try XCTUnwrap(AntigravityDesktopNavigation.Route(home)).sessionID)
+        }
+        for url in ["https://example.test:54321/c/\(id)", "ftp://127.0.0.1:54321/c/\(id)",
                     "https://127.0.0.1/c/\(id)", "https://127.0.0.1:54321/c/\(id)/other",
-                    "https://127.0.0.1:54321/c/not-a-uuid", "https://127.0.0.1:54321/customizations"] {
+                    "http://127.0.0.1:54321/c/not-a-uuid", "http://127.0.0.1:54321/customizations"] {
             XCTAssertNil(AntigravityDesktopNavigation.Route(try XCTUnwrap(URL(string: url))))
         }
+    }
+
+    func testAntigravitySidebarContainerMatchesEnglishLocalizedAndNavigationLandmark() {
+        XCTAssertTrue(AntigravityDesktopNavigation.isSidebarContainer(description: "Sidebar", title: nil, subrole: nil, domClasses: []))
+        XCTAssertTrue(AntigravityDesktopNavigation.isSidebarContainer(description: nil, title: "Sidebar", subrole: nil, domClasses: []))
+        XCTAssertTrue(AntigravityDesktopNavigation.isSidebarContainer(description: "边栏", title: nil, subrole: "AXLandmarkNavigation", domClasses: []))
+        XCTAssertTrue(AntigravityDesktopNavigation.isSidebarContainer(description: "サイドバー", title: nil, subrole: "AXLandmarkNavigation", domClasses: ["h-full", "bg-sidebar"]))
+        XCTAssertFalse(AntigravityDesktopNavigation.isSidebarContainer(description: "面包屑导航", title: nil, subrole: "AXLandmarkNavigation", domClasses: []))
+        XCTAssertFalse(AntigravityDesktopNavigation.isSidebarContainer(description: "显示/隐藏边栏", title: nil, subrole: nil, domClasses: []))
+        XCTAssertFalse(AntigravityDesktopNavigation.isSidebarContainer(description: nil, title: nil, subrole: "AXGroup", domClasses: ["bg-sidebar"]))
     }
 
     func testAntigravityReadsApplicationRoleBeforeDiscoveringWindows() {
